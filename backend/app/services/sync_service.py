@@ -15,6 +15,7 @@ from app.models import (
     AuditLog,
     Customer,
     CustomerStatus,
+    TemplateType,
     VendorSnapshot,
     utcnow,
 )
@@ -59,6 +60,10 @@ def serialize_customer(customer: Customer) -> CustomerOut:
         has_api_token=bool(customer.encrypted_torbox_api_token),
         stremio_email=customer.stremio_email,
         stremio_notes=customer.stremio_notes,
+        aiostreams_uuid=customer.aiostreams_uuid,
+        aiostreams_instance_url=customer.aiostreams_instance_url,
+        aiostreams_manifest_url=customer.aiostreams_manifest_url,
+        has_aiostreams_profile=bool(customer.aiostreams_uuid and customer.aiostreams_manifest_url),
         plan_name=customer.plan_name,
         status=customer.status,
         premium_expires_at=customer.premium_expires_at,
@@ -101,24 +106,19 @@ async def ensure_default_templates(db: AsyncSession, settings: Settings) -> None
     if existing.scalar_one_or_none() is not None:
         return
 
-    base = settings.aiostreams_base_url.rstrip("/")
     templates = [
         AddonTemplate(
-            name=settings.default_addon_template_name,
-            description="Default AIOStreams manifest template using the customer's TorBox API key.",
-            url_template=settings.default_addon_manifest_template,
+            name="Torrentio (TorBox)",
+            description="Torrentio Stremio addon using the customer's TorBox API key directly in the manifest URL.",
+            template_type=TemplateType.URL_TEMPLATE.value,
+            url_template="https://torrentio.strem.fun/sort=qualitysize|torbox={api_token}/manifest.json",
             is_default=True,
         ),
         AddonTemplate(
             name="TorBox Official Stremio Addon",
             description="Official TorBox Stremio addon manifest URL template.",
+            template_type=TemplateType.URL_TEMPLATE.value,
             url_template="https://stremio.torbox.app/{api_token}/manifest.json",
-            is_default=False,
-        ),
-        AddonTemplate(
-            name="AIOStreams Custom Instance",
-            description=f"Alternate manifest URL pointing to {base} with TorBox token.",
-            url_template=f"{base}/{{api_token}}/manifest.json",
             is_default=False,
         ),
     ]

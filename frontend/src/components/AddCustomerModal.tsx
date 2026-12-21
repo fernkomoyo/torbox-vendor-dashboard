@@ -202,7 +202,7 @@ export function AddCustomerModal({
                 autoFocus
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Alex Rivera"
+                placeholder="Customer full name"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
               />
             </div>
@@ -217,7 +217,7 @@ export function AddCustomerModal({
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="alex@example.com"
+                placeholder="customer@domain.com"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
               />
             </div>
@@ -233,7 +233,7 @@ export function AddCustomerModal({
                 type="email"
                 value={stremioEmail}
                 onChange={(e) => setStremioEmail(e.target.value)}
-                placeholder="stremio@example.com"
+                placeholder="Same as TorBox email if blank"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
               />
             </div>

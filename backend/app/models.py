@@ -46,6 +46,14 @@ class AuditAction(StrEnum):
     SYNC_COMPLETED = "SYNC_COMPLETED"
     CUSTOMER_UPDATED = "CUSTOMER_UPDATED"
     TEMPLATE_UPDATED = "TEMPLATE_UPDATED"
+    AIOSTREAMS_PROVISIONED = "AIOSTREAMS_PROVISIONED"
+    AIOSTREAMS_UPDATED = "AIOSTREAMS_UPDATED"
+    AIOSTREAMS_DELETED = "AIOSTREAMS_DELETED"
+
+
+class TemplateType(StrEnum):
+    URL_TEMPLATE = "url_template"
+    AIOSTREAMS_CONFIG = "aiostreams_config"
 
 
 class VendorSnapshot(Base):
@@ -95,6 +103,11 @@ class Customer(Base):
     encrypted_torbox_api_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     stremio_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     stremio_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # AIOStreams v2 per-customer server profile (UUID + Fernet-encrypted config password)
+    aiostreams_uuid: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    aiostreams_instance_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    encrypted_aiostreams_password: Mapped[str | None] = mapped_column(Text, nullable=True)
+    aiostreams_manifest_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     plan_name: Mapped[str] = mapped_column(String(128), default="Vendor Pool", nullable=False)
     status: Mapped[str] = mapped_column(
         String(32), default=CustomerStatus.ACTIVE.value, nullable=False
@@ -119,14 +132,20 @@ class Customer(Base):
 
 
 class AddonTemplate(Base):
-    """Configurable Stremio addon manifest URL templates containing {api_token}."""
+    """Configurable Stremio addon templates: URL templates ({api_token}) or AIOStreams v2 JSON configs."""
 
     __tablename__ = "addon_templates"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(160), unique=True, nullable=False)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    template_type: Mapped[str] = mapped_column(
+        String(32), default=TemplateType.URL_TEMPLATE.value, nullable=False
+    )
+    # For url_template: full manifest URL with {api_token}.
+    # For aiostreams_config: AIOStreams instance base URL (e.g. https://aiostreamsfortheweebs.midnightignite.me).
     url_template: Mapped[str] = mapped_column(Text, nullable=False)
+    config_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False

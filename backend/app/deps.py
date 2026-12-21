@@ -5,6 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import Settings, get_settings
 from app.schemas import AdminUser
+from app.services.aiostreams import AIOStreamsClient
 from app.services.auth import AuthenticationError, decode_access_token
 from app.services.crypto import CryptoConfigurationError, TokenCipher
 from app.services.torbox_vendor import TorBoxVendorClient
@@ -34,6 +35,10 @@ def get_current_admin(
 
 def get_torbox_client(request: Request) -> TorBoxVendorClient:
     return request.app.state.torbox_client
+
+
+def get_aiostreams_client(request: Request) -> AIOStreamsClient:
+    return request.app.state.aiostreams_client
 
 
 def get_token_cipher(settings: Settings = Depends(get_settings)) -> TokenCipher:

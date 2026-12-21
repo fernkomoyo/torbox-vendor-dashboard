@@ -8,13 +8,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.deps import get_current_admin, get_token_cipher, get_torbox_client
+from app.deps import (
+    get_aiostreams_client,
+    get_current_admin,
+    get_token_cipher,
+    get_torbox_client,
+)
 from app.models import (
     AddonTemplate,
     AuditAction,
     Customer,
     CustomerStatus,
     PaymentStatus,
+    TemplateType,
     VendorSnapshot,
 )
 from app.schemas import (
@@ -31,6 +37,11 @@ from app.schemas import (
     RevealTokenResponse,
 )
 from app.services.addon_url import render_addon_urls
+from app.services.aiostreams import (
+    AIOStreamsAPIError,
+    AIOStreamsClient,
+    normalize_instance_url,
+)
 from app.services.crypto import TokenCipher, TokenDecryptionError
 from app.services.rate_limiter import HourlyRateLimitExceeded
 from app.services.sync_service import (
@@ -53,7 +64,8 @@ async def _get_customer_or_404(db: AsyncSession, customer_id: uuid.UUID) -> Cust
 
 async def _resolve_template(
     db: AsyncSession, template_id: uuid.UUID | None, settings: Settings
-) -> tuple[uuid.UUID | None, str, str]:
+) -> tuple[uuid.UUID | None, str, str, str, dict | None]:
+    """Returns (id, name, template_type, url_template, config_json)."""
     if template_id is not None:
         res = await db.execute(select(AddonTemplate).where(AddonTemplate.id == template_id))
         tpl = res.scalar_one_or_none()
@@ -61,7 +73,7 @@ async def _resolve_template(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="Addon template not found."
             )
-        return tpl.id, tpl.name, tpl.url_template
+        return tpl.id, tpl.name, tpl.template_type, tpl.url_template, tpl.config_json
 
     res = await db.execute(
         select(AddonTemplate)
@@ -70,9 +82,199 @@ async def _resolve_template(
     )
     tpl = res.scalar_one_or_none()
     if tpl is not None:
-        return tpl.id, tpl.name, tpl.url_template
+        return tpl.id, tpl.name, tpl.template_type, tpl.url_template, tpl.config_json
 
-    return None, settings.default_addon_template_name, settings.default_addon_manifest_template
+    return (
+        None,
+        settings.default_addon_template_name,
+        TemplateType.URL_TEMPLATE.value,
+        settings.default_addon_manifest_template,
+        None,
+    )
+
+
+def _to_stremio_deep_link(manifest_url: str) -> str:
+    if manifest_url.startswith("stremio://"):
+        return manifest_url
+    if manifest_url.startswith("https://"):
+        return "stremio://" + manifest_url[len("https://") :]
+    if manifest_url.startswith("http://"):
+        return "stremio://" + manifest_url[len("http://") :]
+    return f"stremio://{manifest_url}"
+
+
+async def _generate_or_provision_addon_url(
+    db: AsyncSession,
+    *,
+    customer: Customer,
+    api_token: str,
+    template_id: uuid.UUID | None,
+    force_update: bool,
+    actor: str,
+    aiostreams_client: AIOStreamsClient,
+    cipher: TokenCipher,
+    settings: Settings,
+) -> AddonUrlResponse:
+    tpl_id, tpl_name, tpl_type, tpl_url, tpl_json = await _resolve_template(
+        db, template_id, settings
+    )
+
+    if tpl_type == TemplateType.AIOSTREAMS_CONFIG.value:
+        if not tpl_json:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected AIOStreams template does not have a valid JSON configuration.",
+            )
+        target_instance = normalize_instance_url(tpl_url)
+        same_instance = (
+            bool(customer.aiostreams_uuid)
+            and bool(customer.aiostreams_manifest_url)
+            and normalize_instance_url(customer.aiostreams_instance_url or "") == target_instance
+        )
+
+        # Return existing AIOStreams manifest URL unless force_update is requested
+        if same_instance and not force_update:
+            manifest_url = customer.aiostreams_manifest_url or ""
+            await record_audit_log(
+                db,
+                action=AuditAction.ADDON_URL_GENERATED,
+                actor=actor,
+                target_customer_id=customer.id,
+                target_email=customer.email,
+                details={
+                    "template_id": str(tpl_id) if tpl_id else None,
+                    "template_name": tpl_name,
+                    "template_type": tpl_type,
+                    "aiostreams_action": "cached",
+                },
+            )
+            return AddonUrlResponse(
+                customer_id=customer.id,
+                template_id=tpl_id,
+                template_name=tpl_name,
+                template_type=tpl_type,
+                manifest_url=manifest_url,
+                stremio_deep_link=_to_stremio_deep_link(manifest_url),
+                aiostreams_uuid=customer.aiostreams_uuid,
+                aiostreams_action="cached",
+            )
+
+        # Update existing AIOStreams UUID in place when force_update=True and password is stored
+        if same_instance and force_update and customer.encrypted_aiostreams_password:
+            try:
+                aio_password = cipher.decrypt(customer.encrypted_aiostreams_password)
+                await aiostreams_client.update_user(
+                    target_instance,
+                    uuid=customer.aiostreams_uuid or "",
+                    password=aio_password,
+                    config_json=tpl_json,
+                    torbox_api_token=api_token,
+                )
+            except TokenDecryptionError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail=str(exc),
+                ) from exc
+            except AIOStreamsAPIError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail=str(exc),
+                ) from exc
+
+            manifest_url = customer.aiostreams_manifest_url or ""
+            await record_audit_log(
+                db,
+                action=AuditAction.AIOSTREAMS_UPDATED,
+                actor=actor,
+                target_customer_id=customer.id,
+                target_email=customer.email,
+                details={
+                    "template_id": str(tpl_id) if tpl_id else None,
+                    "template_name": tpl_name,
+                    "aiostreams_uuid": customer.aiostreams_uuid,
+                    "instance_url": target_instance,
+                },
+            )
+            return AddonUrlResponse(
+                customer_id=customer.id,
+                template_id=tpl_id,
+                template_name=tpl_name,
+                template_type=tpl_type,
+                manifest_url=manifest_url,
+                stremio_deep_link=_to_stremio_deep_link(manifest_url),
+                aiostreams_uuid=customer.aiostreams_uuid,
+                aiostreams_action="updated",
+            )
+
+        # Provision a brand-new AIOStreams user via POST /api/v1/user
+        try:
+            profile = await aiostreams_client.create_user(
+                target_instance,
+                config_json=tpl_json,
+                torbox_api_token=api_token,
+            )
+        except AIOStreamsAPIError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=str(exc),
+            ) from exc
+
+        customer.aiostreams_uuid = profile.uuid
+        customer.aiostreams_instance_url = profile.instance_url
+        customer.encrypted_aiostreams_password = cipher.encrypt(profile.password)
+        customer.aiostreams_manifest_url = profile.manifest_url
+
+        await record_audit_log(
+            db,
+            action=AuditAction.AIOSTREAMS_PROVISIONED,
+            actor=actor,
+            target_customer_id=customer.id,
+            target_email=customer.email,
+            details={
+                "template_id": str(tpl_id) if tpl_id else None,
+                "template_name": tpl_name,
+                "aiostreams_uuid": profile.uuid,
+                "instance_url": profile.instance_url,
+            },
+        )
+        return AddonUrlResponse(
+            customer_id=customer.id,
+            template_id=tpl_id,
+            template_name=tpl_name,
+            template_type=tpl_type,
+            manifest_url=profile.manifest_url,
+            stremio_deep_link=profile.stremio_deep_link,
+            aiostreams_uuid=profile.uuid,
+            aiostreams_action="created",
+        )
+
+    # Standard URL template (Torrentio, TorBox Official Addon, etc.)
+    manifest_url, stremio_link = render_addon_urls(
+        tpl_url,
+        api_token=api_token,
+        email=customer.email,
+        stremio_email=customer.stremio_email,
+    )
+    await record_audit_log(
+        db,
+        action=AuditAction.ADDON_URL_GENERATED,
+        actor=actor,
+        target_customer_id=customer.id,
+        target_email=customer.email,
+        details={
+            "template_id": str(tpl_id) if tpl_id else None,
+            "template_name": tpl_name,
+            "template_type": tpl_type,
+        },
+    )
+    return AddonUrlResponse(
+        customer_id=customer.id,
+        template_id=tpl_id,
+        template_name=tpl_name,
+        template_type=tpl_type,
+        manifest_url=manifest_url,
+        stremio_deep_link=stremio_link,
+    )
 
 
 @router.get("", response_model=CustomerListOut)
@@ -105,7 +307,6 @@ async def list_customers(
     result = await db.execute(query)
     customers = list(result.scalars().all())
 
-    # Dynamically refresh status based on current time for accurate expiring_soon/expired filtering
     items: list[CustomerOut] = []
     for customer in customers:
         effective_status = derive_customer_status(
@@ -128,15 +329,16 @@ async def provision_customer(
     db: AsyncSession = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
     torbox_client: TorBoxVendorClient = Depends(get_torbox_client),
+    aiostreams_client: AIOStreamsClient = Depends(get_aiostreams_client),
     cipher: TokenCipher = Depends(get_token_cipher),
     settings: Settings = Depends(get_settings),
 ) -> CustomerProvisionResponse:
     """
     One-click provisioning flow:
       1. POST /v1/api/vendors/registeruser (rate-limited at 15/hr & 1.1s spacing)
-      2. GET /v1/api/vendors/getaccount?user_auth_id=... to fetch customer's api_token if not already returned
+      2. GET /v1/api/vendors/getaccount?user_auth_id=... to fetch customer's api_token
       3. Fernet-encrypt api_token and persist customer record in DB
-      4. Render ready-to-use Stremio Addon Setup URL from chosen/default template
+      4. Generate Stremio Addon URL (URL template OR AIOStreams POST /api/v1/user)
       5. Write sanitized audit logs and return one-time password + setup URL
     """
     normalized_email = str(payload.email).strip().lower()
@@ -170,7 +372,6 @@ async def provision_customer(
     plan_name = "Vendor Pool"
     premium_expires_at = None
 
-    # Fallback lookup in /getaccounts if registeruser response didn't include auth_id
     if not auth_id:
         try:
             all_accounts = await torbox_client.get_vendor_accounts()
@@ -183,7 +384,6 @@ async def provision_customer(
         except TorBoxAPIError as exc:
             warnings.append(f"User registered, but listing accounts to resolve auth_id failed: {exc}")
 
-    # Fetch full user details (including api_token) using /getaccount?user_auth_id=...
     if auth_id and not api_token:
         try:
             detail = await torbox_client.get_vendor_account_by_id(auth_id)
@@ -196,7 +396,6 @@ async def provision_customer(
                 "Use 'Refresh Token' in customer details to retry."
             )
 
-    # Pull fallback plan/paid_until from cached vendor snapshot if TorBox didn't return them yet
     snapshot_res = await db.execute(select(VendorSnapshot).order_by(VendorSnapshot.id.asc()).limit(1))
     snapshot = snapshot_res.scalar_one_or_none()
     if snapshot is not None:
@@ -204,7 +403,6 @@ async def provision_customer(
             plan_name = snapshot.plan_name
         if premium_expires_at is None:
             premium_expires_at = snapshot.paid_until
-        # Optimistically increment cached current_users so overview reflects the new seat immediately
         if snapshot.current_users < snapshot.users_allowed or snapshot.users_allowed == 0:
             snapshot.current_users += 1
 
@@ -215,7 +413,6 @@ async def provision_customer(
     )
 
     if existing is not None:
-        # Re-activate previously removed local record
         customer = existing
         customer.full_name = payload.full_name.strip()
         customer.torbox_auth_id = auth_id
@@ -264,22 +461,26 @@ async def provision_customer(
     template_name: str | None = None
 
     if api_token:
-        tpl_id, tpl_name, tpl_url = await _resolve_template(db, payload.template_id, settings)
-        addon_setup_url, stremio_deep_link = render_addon_urls(
-            tpl_url,
-            api_token=api_token,
-            email=customer.email,
-            stremio_email=customer.stremio_email,
-        )
-        template_name = tpl_name
-        await record_audit_log(
-            db,
-            action=AuditAction.ADDON_URL_GENERATED,
-            actor=admin.email,
-            target_customer_id=customer.id,
-            target_email=customer.email,
-            details={"template_id": str(tpl_id) if tpl_id else None, "template_name": tpl_name},
-        )
+        try:
+            addon_res = await _generate_or_provision_addon_url(
+                db,
+                customer=customer,
+                api_token=api_token,
+                template_id=payload.template_id,
+                force_update=False,
+                actor=admin.email,
+                aiostreams_client=aiostreams_client,
+                cipher=cipher,
+                settings=settings,
+            )
+            addon_setup_url = addon_res.manifest_url
+            stremio_deep_link = addon_res.stremio_deep_link
+            template_name = addon_res.template_name
+        except HTTPException as exc:
+            warnings.append(
+                f"TorBox account created, but addon URL generation failed ({exc.detail}). "
+                "You can retry from Customer Details."
+            )
 
     await db.commit()
     await db.refresh(customer)
@@ -388,7 +589,6 @@ async def refresh_customer_token(
     cipher: TokenCipher = Depends(get_token_cipher),
     settings: Settings = Depends(get_settings),
 ) -> CustomerOut:
-    """Fetch a single customer's TorBox api_token via /getaccount, encrypt it, and store it."""
     customer = await _get_customer_or_404(db, customer_id)
     if not customer.torbox_auth_id:
         raise HTTPException(
@@ -441,12 +641,13 @@ async def generate_customer_addon_url(
     db: AsyncSession = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
     torbox_client: TorBoxVendorClient = Depends(get_torbox_client),
+    aiostreams_client: AIOStreamsClient = Depends(get_aiostreams_client),
     cipher: TokenCipher = Depends(get_token_cipher),
     settings: Settings = Depends(get_settings),
 ) -> AddonUrlResponse:
     """
-    Generate a personalized Stremio addon manifest URL using the customer's decrypted api_token.
-    If the token isn't cached yet, fetches it from TorBox /getaccount once and caches it encrypted.
+    Generate or retrieve a personalized Stremio addon manifest URL for a customer.
+    Supports both URL templates (Torrentio, TorBox Official) and AIOStreams v2 JSON configs.
     """
     customer = await _get_customer_or_404(db, customer_id)
 
@@ -485,33 +686,19 @@ async def generate_customer_addon_url(
             detail="No TorBox api_token available for this customer. Ensure they are linked and synced.",
         )
 
-    tpl_id, tpl_name, tpl_url = await _resolve_template(
-        db, payload.template_id if payload else None, settings
-    )
-    manifest_url, stremio_link = render_addon_urls(
-        tpl_url,
-        api_token=api_token,
-        email=customer.email,
-        stremio_email=customer.stremio_email,
-    )
-
-    await record_audit_log(
+    res = await _generate_or_provision_addon_url(
         db,
-        action=AuditAction.ADDON_URL_GENERATED,
+        customer=customer,
+        api_token=api_token,
+        template_id=payload.template_id if payload else None,
+        force_update=payload.force_update if payload else False,
         actor=admin.email,
-        target_customer_id=customer.id,
-        target_email=customer.email,
-        details={"template_id": str(tpl_id) if tpl_id else None, "template_name": tpl_name},
+        aiostreams_client=aiostreams_client,
+        cipher=cipher,
+        settings=settings,
     )
     await db.commit()
-
-    return AddonUrlResponse(
-        customer_id=customer.id,
-        template_id=tpl_id,
-        template_name=tpl_name,
-        manifest_url=manifest_url,
-        stremio_deep_link=stremio_link,
-    )
+    return res
 
 
 @router.post("/{customer_id}/reveal-token", response_model=RevealTokenResponse)
@@ -522,10 +709,6 @@ async def reveal_customer_token(
     torbox_client: TorBoxVendorClient = Depends(get_torbox_client),
     cipher: TokenCipher = Depends(get_token_cipher),
 ) -> RevealTokenResponse:
-    """
-    Protected one-time reveal endpoint.
-    Decrypts (or fetches & caches) a single customer's raw TorBox api_token and logs TOKEN_FETCHED.
-    """
     customer = await _get_customer_or_404(db, customer_id)
 
     api_token: str | None = None
@@ -582,19 +765,22 @@ async def remove_customer(
     db: AsyncSession = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
     torbox_client: TorBoxVendorClient = Depends(get_torbox_client),
+    aiostreams_client: AIOStreamsClient = Depends(get_aiostreams_client),
+    cipher: TokenCipher = Depends(get_token_cipher),
 ) -> CustomerRemoveResponse:
-    """Unlink/remove customer from TorBox vendor pool (configurable endpoint) and mark removed locally."""
+    """Unlink/remove customer from TorBox vendor pool, optionally delete their AIOStreams profile, and mark removed locally."""
     customer = await _get_customer_or_404(db, customer_id)
     req = payload or CustomerRemoveRequest()
 
     unlinked = False
-    detail_msg = "Customer marked as removed in dashboard."
+    aiostreams_deleted = False
+    detail_parts: list[str] = []
 
     if req.unlink_in_torbox and customer.torbox_auth_id:
         try:
             await torbox_client.remove_vendor_user(customer.torbox_auth_id)
             unlinked = True
-            detail_msg = "Customer unlinked from TorBox vendor pool and marked as removed."
+            detail_parts.append("unlinked from TorBox")
         except HourlyRateLimitExceeded as exc:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -607,10 +793,41 @@ async def remove_customer(
                 detail=f"TorBox unlink failed ({exc}). You can retry or uncheck 'Unlink in TorBox' to mark removed locally.",
             ) from exc
 
+    if (
+        req.delete_aiostreams
+        and customer.aiostreams_uuid
+        and customer.aiostreams_instance_url
+        and customer.encrypted_aiostreams_password
+    ):
+        try:
+            aio_password = cipher.decrypt(customer.encrypted_aiostreams_password)
+            await aiostreams_client.delete_user(
+                customer.aiostreams_instance_url,
+                uuid=customer.aiostreams_uuid,
+                password=aio_password,
+            )
+            aiostreams_deleted = True
+            detail_parts.append("deleted AIOStreams profile")
+            await record_audit_log(
+                db,
+                action=AuditAction.AIOSTREAMS_DELETED,
+                actor=admin.email,
+                target_customer_id=customer.id,
+                target_email=customer.email,
+                details={
+                    "aiostreams_uuid": customer.aiostreams_uuid,
+                    "instance_url": customer.aiostreams_instance_url,
+                },
+            )
+        except (TokenDecryptionError, AIOStreamsAPIError) as exc:
+            detail_parts.append(f"AIOStreams delete skipped ({exc})")
+
     was_active = customer.status != CustomerStatus.REMOVED.value
     customer.status = CustomerStatus.REMOVED.value
-    # Clear cached API token once removed to minimize sensitive data retention
     customer.encrypted_torbox_api_token = None
+    customer.encrypted_aiostreams_password = None
+    customer.aiostreams_manifest_url = None
+    customer.aiostreams_uuid = None
 
     if was_active:
         snapshot_res = await db.execute(select(VendorSnapshot).order_by(VendorSnapshot.id.asc()).limit(1))
@@ -627,14 +844,21 @@ async def remove_customer(
         details={
             "torbox_auth_id": customer.torbox_auth_id,
             "unlinked_in_torbox": unlinked,
+            "aiostreams_deleted": aiostreams_deleted,
             "reason": req.reason,
         },
     )
     await db.commit()
     await db.refresh(customer)
 
+    summary = (
+        f"Customer marked removed ({', '.join(detail_parts)})."
+        if detail_parts
+        else "Customer marked as removed in dashboard."
+    )
     return CustomerRemoveResponse(
         customer=serialize_customer(customer),
         unlinked_in_torbox=unlinked,
-        detail=detail_msg,
+        aiostreams_deleted=aiostreams_deleted,
+        detail=summary,
     )

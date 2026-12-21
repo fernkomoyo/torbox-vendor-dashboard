@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.database import AsyncSessionLocal, Base, engine
 from app.routers import audit_logs, auth, customers, dashboard, templates
+from app.services.aiostreams import AIOStreamsClient
 from app.services.rate_limiter import TorBoxRateLimiter
 from app.services.sync_service import ensure_default_templates
 from app.services.torbox_vendor import TorBoxVendorClient
@@ -36,7 +37,9 @@ async def lifespan(app: FastAPI):
         write_limit_per_hour=settings.torbox_write_rate_limit_per_hour,
     )
     torbox_client = TorBoxVendorClient(settings=settings, rate_limiter=rate_limiter)
+    aiostreams_client = AIOStreamsClient()
     app.state.torbox_client = torbox_client
+    app.state.aiostreams_client = aiostreams_client
 
     logger.info(
         "Started %s (env=%s, mock_mode=%s)",
@@ -48,6 +51,7 @@ async def lifespan(app: FastAPI):
         yield
     finally:
         await torbox_client.aclose()
+        await aiostreams_client.aclose()
         await engine.dispose()
 
 

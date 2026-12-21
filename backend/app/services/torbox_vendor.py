@@ -273,7 +273,8 @@ class TorBoxVendorClient:
         status_val = str(
             data.get("vendor_status") or data.get("status") or "pending"
         ).strip().lower()
-        plan_val = normalize_plan_name(data.get("plan") or data.get("plan_name"))
+        raw_plan = data.get("plan") if data.get("plan") is not None else data.get("plan_name")
+        plan_val = normalize_plan_name(raw_plan)
         paid_until = parse_torbox_datetime(data.get("paid_until"))
 
         return VendorAccountInfo(
@@ -431,10 +432,11 @@ class TorBoxVendorClient:
         auth_id = item.get("auth_id") or item.get("user_auth_id") or item.get("id")
         # NOTE: TorBox getaccount returns `api_token` (or `token` in some payloads)
         api_token = item.get("api_token") or item.get("token")
+        raw_plan = item.get("plan") if item.get("plan") is not None else item.get("plan_name")
         return TorBoxCustomerRecord(
             email=str(item.get("email") or "").strip().lower(),
             auth_id=str(auth_id) if auth_id is not None else None,
-            plan_name=normalize_plan_name(item.get("plan") or item.get("plan_name")),
+            plan_name=normalize_plan_name(raw_plan),
             premium_expires_at=parse_torbox_datetime(item.get("premium_expires_at")),
             api_token=str(api_token) if api_token else None,
             raw={k: v for k, v in item.items() if k not in {"api_token", "token", "password"}},

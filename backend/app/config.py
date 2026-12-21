@@ -55,10 +55,11 @@ class Settings(BaseSettings):
     fernet_encryption_key: str = ""
 
     # Admin Authentication (Local JWT + optional Supabase Auth JWT validation)
-    admin_email: str = "admin@example.com"
-    admin_password: str = "changeme-admin-password"
+    # Set ADMIN_EMAIL and ADMIN_PASSWORD (or ADMIN_PASSWORD_HASH) in your .env file.
+    admin_email: str = ""
+    admin_password: str = ""
     admin_password_hash: str = ""  # Optional Argon2 hash; takes precedence over admin_password if set
-    jwt_secret_key: str = "change-this-jwt-secret-in-production-min-32-chars"
+    jwt_secret_key: str = ""
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 720  # 12 hours
 

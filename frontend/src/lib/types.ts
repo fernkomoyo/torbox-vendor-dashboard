@@ -1,5 +1,6 @@
 export type CustomerStatus = 'active' | 'expiring_soon' | 'expired' | 'removed';
 export type PaymentStatus = 'paid' | 'pending' | 'overdue' | 'comped';
+export type TemplateType = 'url_template' | 'aiostreams_config';
 
 export type AuditAction =
   | 'USER_REGISTERED'
@@ -8,7 +9,10 @@ export type AuditAction =
   | 'ADDON_URL_GENERATED'
   | 'SYNC_COMPLETED'
   | 'CUSTOMER_UPDATED'
-  | 'TEMPLATE_UPDATED';
+  | 'TEMPLATE_UPDATED'
+  | 'AIOSTREAMS_PROVISIONED'
+  | 'AIOSTREAMS_UPDATED'
+  | 'AIOSTREAMS_DELETED';
 
 export interface TokenResponse {
   access_token: string;
@@ -74,6 +78,10 @@ export interface Customer {
   has_api_token: boolean;
   stremio_email: string | null;
   stremio_notes: string | null;
+  aiostreams_uuid: string | null;
+  aiostreams_instance_url: string | null;
+  aiostreams_manifest_url: string | null;
+  has_aiostreams_profile: boolean;
   plan_name: string;
   status: CustomerStatus;
   premium_expires_at: string | null;
@@ -121,8 +129,11 @@ export interface AddonUrlResponse {
   customer_id: string;
   template_id: string | null;
   template_name: string;
+  template_type: TemplateType;
   manifest_url: string;
   stremio_deep_link: string;
+  aiostreams_uuid: string | null;
+  aiostreams_action: 'cached' | 'created' | 'updated' | null;
 }
 
 export interface RevealTokenResponse {
@@ -135,14 +146,25 @@ export interface RevealTokenResponse {
 export interface RemoveCustomerResponse {
   customer: Customer;
   unlinked_in_torbox: boolean;
+  aiostreams_deleted: boolean;
   detail: string;
+}
+
+export interface AIOStreamsConfigSummary {
+  addon_name: string;
+  enabled_addon_count: number;
+  enabled_addons: string[];
+  has_torbox_service: boolean;
 }
 
 export interface AddonTemplate {
   id: string;
   name: string;
   description: string | null;
+  template_type: TemplateType;
   url_template: string;
+  config_json: Record<string, unknown> | null;
+  config_summary: AIOStreamsConfigSummary | null;
   is_default: boolean;
   created_at: string;
   updated_at: string;
@@ -151,8 +173,18 @@ export interface AddonTemplate {
 export interface AddonTemplatePayload {
   name: string;
   description?: string | null;
+  template_type: TemplateType;
   url_template: string;
+  config_json?: Record<string, unknown> | null;
   is_default: boolean;
+}
+
+export interface PushAIOStreamsResult {
+  template_id: string;
+  template_name: string;
+  updated_count: number;
+  failed_count: number;
+  errors: string[];
 }
 
 export interface AuditLog {

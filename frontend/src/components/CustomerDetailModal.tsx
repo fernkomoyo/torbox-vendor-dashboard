@@ -96,12 +96,24 @@ export function CustomerDetailModal({
     }
   };
 
-  const handleGenerateUrl = async () => {
+  const selectedTemplate = templates.find((t) => t.id === selectedTemplateId);
+
+  const handleGenerateUrl = async (forceUpdate = false) => {
     setGeneratingUrl(true);
     try {
-      const res = await api.generateAddonUrl(customer.id, selectedTemplateId || null);
+      const res = await api.generateAddonUrl(customer.id, selectedTemplateId || null, forceUpdate);
       setGeneratedAddon(res);
-      notify(`Generated ${res.template_name} URL`, 'success');
+      if (res.template_type === 'aiostreams_config') {
+        const verb =
+          res.aiostreams_action === 'created'
+            ? 'Provisioned new AIOStreams profile'
+            : res.aiostreams_action === 'updated'
+              ? 'Pushed updated AIOStreams config'
+              : 'Loaded saved AIOStreams manifest URL';
+        notify(verb, 'success');
+      } else {
+        notify(`Generated ${res.template_name} URL`, 'success');
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Could not generate addon URL', 'error');
     } finally {
@@ -194,15 +206,41 @@ export function CustomerDetailModal({
               </select>
               <button
                 type="button"
-                onClick={handleGenerateUrl}
+                onClick={() => handleGenerateUrl(false)}
                 disabled={generatingUrl || customer.status === 'removed'}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-500 disabled:opacity-50"
               >
                 {generatingUrl && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>Generate URL</span>
+                <span>
+                  {selectedTemplate?.template_type === 'aiostreams_config'
+                    ? customer.has_aiostreams_profile
+                      ? 'Get AIOStreams URL'
+                      : 'Provision AIOStreams'
+                    : 'Generate URL'}
+                </span>
               </button>
+              {selectedTemplate?.template_type === 'aiostreams_config' &&
+                customer.has_aiostreams_profile &&
+                customer.status !== 'removed' && (
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateUrl(true)}
+                    disabled={generatingUrl}
+                    title="Push the latest master JSON config to this customer's existing AIOStreams UUID"
+                    className="inline-flex items-center gap-1 rounded-lg border border-fuchsia-500/30 bg-fuchsia-500/10 px-2.5 py-1.5 text-xs font-medium text-fuchsia-200 hover:bg-fuchsia-500/20 disabled:opacity-50"
+                  >
+                    Push Update
+                  </button>
+                )}
             </div>
           </div>
+
+          {customer.has_aiostreams_profile && !generatedAddon && (
+            <div className="mt-3 rounded-lg border border-zinc-800 bg-zinc-900/70 p-2.5 text-xs text-zinc-400">
+              Saved AIOStreams UUID:{' '}
+              <code className="font-mono text-zinc-200">{customer.aiostreams_uuid}</code>
+            </div>
+          )}
 
           {generatedAddon && (
             <div className="mt-3 space-y-2">
@@ -346,7 +384,7 @@ export function CustomerDetailModal({
                 type="email"
                 value={stremioEmail}
                 onChange={(e) => setStremioEmail(e.target.value)}
-                placeholder="stremio@example.com"
+                placeholder="Same as TorBox email if blank"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
               />
             </div>

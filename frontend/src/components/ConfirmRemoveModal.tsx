@@ -7,7 +7,12 @@ interface ConfirmRemoveModalProps {
   customer: Customer | null;
   isRemoving: boolean;
   onClose: () => void;
-  onConfirm: (customer: Customer, unlinkInTorBox: boolean, reason: string) => void;
+  onConfirm: (
+    customer: Customer,
+    unlinkInTorBox: boolean,
+    deleteAIOStreams: boolean,
+    reason: string
+  ) => void;
 }
 
 export function ConfirmRemoveModal({
@@ -17,13 +22,14 @@ export function ConfirmRemoveModal({
   onConfirm,
 }: ConfirmRemoveModalProps) {
   const [unlinkInTorBox, setUnlinkInTorBox] = useState(true);
+  const [deleteAIOStreams, setDeleteAIOStreams] = useState(true);
   const [reason, setReason] = useState('');
 
   if (!customer) return null;
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
-    onConfirm(customer, unlinkInTorBox, reason.trim());
+    onConfirm(customer, unlinkInTorBox, deleteAIOStreams, reason.trim());
   };
 
   return (
@@ -60,6 +66,23 @@ export function ConfirmRemoveModal({
             </span>
           </span>
         </label>
+
+        {customer.has_aiostreams_profile && (
+          <label className="flex items-start gap-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3 text-sm text-zinc-200">
+            <input
+              type="checkbox"
+              checked={deleteAIOStreams}
+              onChange={(e) => setDeleteAIOStreams(e.target.checked)}
+              className="mt-1 h-4 w-4 rounded border-zinc-700 bg-zinc-900"
+            />
+            <span>
+              <span className="font-medium">Also delete AIOStreams profile</span>
+              <span className="block text-xs text-zinc-500">
+                Calls DELETE /api/v1/user for UUID {customer.aiostreams_uuid}.
+              </span>
+            </span>
+          </label>
+        )}
 
         <div>
           <label htmlFor="remove-reason" className="block text-xs font-medium text-zinc-300">

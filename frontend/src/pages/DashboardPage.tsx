@@ -91,14 +91,17 @@ export function DashboardPage() {
     mutationFn: ({
       customer,
       unlinkInTorBox,
+      deleteAIOStreams,
       reason,
     }: {
       customer: Customer;
       unlinkInTorBox: boolean;
+      deleteAIOStreams: boolean;
       reason: string;
     }) =>
       api.removeCustomer(customer.id, {
         unlink_in_torbox: unlinkInTorBox,
+        delete_aiostreams: deleteAIOStreams,
         reason: reason || undefined,
       }),
     onSuccess: (res) => {
@@ -197,8 +200,8 @@ export function DashboardPage() {
         customer={removingCustomer}
         isRemoving={removeMutation.isPending}
         onClose={() => setRemovingCustomer(null)}
-        onConfirm={(customer, unlinkInTorBox, reason) =>
-          removeMutation.mutate({ customer, unlinkInTorBox, reason })
+        onConfirm={(customer, unlinkInTorBox, deleteAIOStreams, reason) =>
+          removeMutation.mutate({ customer, unlinkInTorBox, deleteAIOStreams, reason })
         }
       />
     </div>

@@ -17,7 +17,10 @@ class AuthenticationError(Exception):
 
 
 def verify_admin_credentials(email: str, password: str, settings: Settings) -> bool:
-    if not hmac.compare_digest(email.strip().lower(), settings.admin_email.strip().lower()):
+    configured_email = settings.admin_email.strip().lower()
+    if not configured_email:
+        return False
+    if not hmac.compare_digest(email.strip().lower(), configured_email):
         return False
 
     if settings.admin_password_hash:
@@ -25,6 +28,9 @@ def verify_admin_credentials(email: str, password: str, settings: Settings) -> b
             return password_hasher.verify(password, settings.admin_password_hash)
         except Exception:
             return False
+
+    if not settings.admin_password:
+        return False
 
     return hmac.compare_digest(password, settings.admin_password)
 
@@ -52,18 +58,24 @@ def create_access_token(email: str, settings: Settings) -> tuple[str, int]:
 def decode_access_token(token: str, settings: Settings) -> AdminUser:
     """Validate either a local admin JWT or (if configured) a Supabase Auth JWT."""
     # 1. Try local dashboard JWT first
-    try:
-        payload = jwt.decode(
-            token,
-            settings.jwt_secret_key,
-            algorithms=[settings.jwt_algorithm],
-            issuer="torbox-vendor-dashboard",
-        )
-        email = payload.get("email") or payload.get("sub")
-        if email:
-            return AdminUser(email=str(email), auth_provider="local_jwt")
-    except jwt.InvalidTokenError:
-        pass
+    if settings.jwt_secret_key:
+        try:
+            payload = jwt.decode(
+                token,
+                settings.jwt_secret_key,
+                algorithms=[settings.jwt_algorithm],
+                issuer="torbox-vendor-dashboard",
+            )
+            email = payload.get("email") or payload.get("sub")
+            if email and (
+                not settings.admin_email
+                or hmac.compare_digest(
+                    str(email).strip().lower(), settings.admin_email.strip().lower()
+                )
+            ):
+                return AdminUser(email=str(email), auth_provider="local_jwt")
+        except jwt.InvalidTokenError:
+            pass
 
     # 2. Fallback to Supabase JWT if SUPABASE_JWT_SECRET is configured
     if settings.supabase_jwt_secret:

@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS public.customers (
     encrypted_torbox_api_token TEXT,
     stremio_email VARCHAR(255),
     stremio_notes TEXT,
+    aiostreams_uuid VARCHAR(128),
+    aiostreams_instance_url VARCHAR(512),
+    encrypted_aiostreams_password TEXT,
+    aiostreams_manifest_url TEXT,
     plan_name VARCHAR(128) NOT NULL DEFAULT 'Vendor Pool',
     status VARCHAR(32) NOT NULL DEFAULT 'active'
         CHECK (status IN ('active', 'expiring_soon', 'expired', 'removed')),
@@ -47,12 +51,15 @@ CREATE INDEX IF NOT EXISTS ix_customers_status ON public.customers (status);
 CREATE INDEX IF NOT EXISTS ix_customers_payment_status ON public.customers (payment_status);
 CREATE INDEX IF NOT EXISTS ix_customers_premium_expires_at ON public.customers (premium_expires_at);
 
--- 3. Configurable Stremio addon manifest URL templates
+-- 3. Configurable Stremio addon templates (URL templates or AIOStreams v2 JSON configs)
 CREATE TABLE IF NOT EXISTS public.addon_templates (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name VARCHAR(160) NOT NULL UNIQUE,
     description TEXT,
-    url_template TEXT NOT NULL CHECK (position('{api_token}' in url_template) > 0),
+    template_type VARCHAR(32) NOT NULL DEFAULT 'url_template'
+        CHECK (template_type IN ('url_template', 'aiostreams_config')),
+    url_template TEXT NOT NULL,
+    config_json JSONB,
     is_default BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -69,7 +76,10 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
             'ADDON_URL_GENERATED',
             'SYNC_COMPLETED',
             'CUSTOMER_UPDATED',
-            'TEMPLATE_UPDATED'
+            'TEMPLATE_UPDATED',
+            'AIOSTREAMS_PROVISIONED',
+            'AIOSTREAMS_UPDATED',
+            'AIOSTREAMS_DELETED'
         )),
     actor VARCHAR(255) NOT NULL,
     target_customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,

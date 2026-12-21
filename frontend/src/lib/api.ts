@@ -12,6 +12,7 @@ import type {
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
+  PushAIOStreamsResult,
   RemoveCustomerResponse,
   RevealTokenResponse,
   SyncResult,
@@ -132,16 +133,19 @@ export const api = {
     request<Customer>(`/api/customers/${id}/mark-paid`, { method: 'POST' }),
   refreshCustomerToken: (id: string) =>
     request<Customer>(`/api/customers/${id}/refresh-token`, { method: 'POST' }),
-  generateAddonUrl: (id: string, templateId?: string | null) =>
+  generateAddonUrl: (id: string, templateId?: string | null, forceUpdate = false) =>
     request<AddonUrlResponse>(`/api/customers/${id}/addon-url`, {
       method: 'POST',
-      body: JSON.stringify({ template_id: templateId ?? null }),
+      body: JSON.stringify({ template_id: templateId ?? null, force_update: forceUpdate }),
     }),
   revealCustomerToken: (id: string) =>
     request<RevealTokenResponse>(`/api/customers/${id}/reveal-token`, {
       method: 'POST',
     }),
-  removeCustomer: (id: string, payload: { unlink_in_torbox: boolean; reason?: string }) =>
+  removeCustomer: (
+    id: string,
+    payload: { unlink_in_torbox: boolean; delete_aiostreams?: boolean; reason?: string }
+  ) =>
     request<RemoveCustomerResponse>(`/api/customers/${id}/remove`, {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -158,6 +162,10 @@ export const api = {
     request<AddonTemplate>(`/api/templates/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(payload),
+    }),
+  pushAIOStreamsTemplate: (id: string) =>
+    request<PushAIOStreamsResult>(`/api/templates/${id}/push-all`, {
+      method: 'POST',
     }),
   deleteTemplate: (id: string) =>
     request<void>(`/api/templates/${id}`, { method: 'DELETE' }),

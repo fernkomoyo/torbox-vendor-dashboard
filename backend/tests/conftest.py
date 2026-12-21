@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from app.config import Settings, get_settings
 from app.database import Base, get_db
 from app.main import create_app
+from app.services.aiostreams import AIOStreamsClient
 from app.services.rate_limiter import TorBoxRateLimiter
 from app.services.sync_service import ensure_default_templates
 from app.services.torbox_vendor import (
@@ -136,7 +137,9 @@ async def api_client(test_settings: Settings) -> AsyncIterator[tuple[AsyncClient
 
     app = create_app()
     fake_torbox = FakeTorBoxVendorClient(test_settings)
+    aio_client = AIOStreamsClient()
     app.state.torbox_client = fake_torbox
+    app.state.aiostreams_client = aio_client
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:
@@ -150,4 +153,5 @@ async def api_client(test_settings: Settings) -> AsyncIterator[tuple[AsyncClient
         yield client, fake_torbox
 
     await fake_torbox.aclose()
+    await aio_client.aclose()
     await engine.dispose()
