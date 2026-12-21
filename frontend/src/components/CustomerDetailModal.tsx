@@ -1,21 +1,36 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   Copy,
+  DollarSign,
   ExternalLink,
   Eye,
   EyeOff,
   KeyRound,
   Loader2,
+  Receipt,
   RefreshCw,
   ShieldAlert,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { formatDateTime } from '../lib/format';
+import {
+  formatBillingCycleShort,
+  formatCurrency,
+  formatDateTime,
+  formatDueCountdown,
+  formatPaymentMethodLabel,
+  formatShortDate,
+  fromDateInputValue,
+  toDateInputValue,
+} from '../lib/format';
 import type {
   AddonTemplate,
   AddonUrlResponse,
+  BillingCycle,
   Customer,
+  PaymentMethod,
   PaymentStatus,
   UpdateCustomerPayload,
 } from '../lib/types';
@@ -26,25 +41,35 @@ import { useToast } from './Toast';
 interface CustomerDetailModalProps {
   customer: Customer | null;
   templates: AddonTemplate[];
+  currency?: string;
   onClose: () => void;
   onUpdated: (customer: Customer) => void;
+  onRecordPayment: (customer: Customer) => void;
 }
 
 export function CustomerDetailModal({
   customer,
   templates,
+  currency = 'USD',
   onClose,
   onUpdated,
+  onRecordPayment,
 }: CustomerDetailModalProps) {
   const { notify } = useToast();
+  const queryClient = useQueryClient();
   const [fullName, setFullName] = useState('');
   const [stremioEmail, setStremioEmail] = useState('');
   const [stremioNotes, setStremioNotes] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('paid');
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
+  const [priceDollars, setPriceDollars] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('');
+  const [nextDueDate, setNextDueDate] = useState('');
   const [notes, setNotes] = useState('');
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
 
   const [saving, setSaving] = useState(false);
+  const [deletingPaymentId, setDeletingPaymentId] = useState<string | null>(null);
   const [generatingUrl, setGeneratingUrl] = useState(false);
   const [generatedAddon, setGeneratedAddon] = useState<AddonUrlResponse | null>(null);
   const [revealingToken, setRevealingToken] = useState(false);
@@ -52,12 +77,24 @@ export function CustomerDetailModal({
   const [refreshingToken, setRefreshingToken] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
+  const paymentsQuery = useQuery({
+    queryKey: ['customer-payments', customer?.id],
+    queryFn: () => api.listCustomerPayments(customer!.id),
+    enabled: Boolean(customer?.id),
+  });
+
   useEffect(() => {
     if (!customer) return;
     setFullName(customer.full_name);
     setStremioEmail(customer.stremio_email ?? '');
     setStremioNotes(customer.stremio_notes ?? '');
     setPaymentStatus(customer.payment_status);
+    setBillingCycle(customer.billing_cycle);
+    setPriceDollars(
+      customer.price_cents !== null ? (customer.price_cents / 100).toFixed(2) : ''
+    );
+    setPaymentMethod(customer.payment_method ?? '');
+    setNextDueDate(toDateInputValue(customer.next_payment_due_at));
     setNotes(customer.notes ?? '');
     const def = templates.find((t) => t.is_default) ?? templates[0];
     setSelectedTemplateId(def?.id ?? '');
@@ -67,6 +104,9 @@ export function CustomerDetailModal({
   }, [customer, templates]);
 
   if (!customer) return null;
+
+  const isComped = billingCycle === 'comped' || paymentStatus === 'comped';
+  const dueInfo = formatDueCountdown(customer.next_payment_due_at);
 
   const copyText = async (key: string, text: string) => {
     await navigator.clipboard.writeText(text);
@@ -79,11 +119,22 @@ export function CustomerDetailModal({
     e.preventDefault();
     setSaving(true);
     try {
+      const parsedPriceCents =
+        billingCycle === 'comped'
+          ? 0
+          : priceDollars.trim() === ''
+            ? null
+            : Math.max(0, Math.round((parseFloat(priceDollars) || 0) * 100));
+
       const payload: UpdateCustomerPayload = {
         full_name: fullName.trim(),
         stremio_email: stremioEmail.trim() || null,
         stremio_notes: stremioNotes.trim() || null,
         payment_status: paymentStatus,
+        billing_cycle: billingCycle,
+        price_cents: parsedPriceCents,
+        payment_method: billingCycle === 'comped' ? null : paymentMethod || null,
+        next_payment_due_at: billingCycle === 'comped' ? null : fromDateInputValue(nextDueDate),
         notes: notes.trim() || null,
       };
       const updated = await api.updateCustomer(customer.id, payload);
@@ -93,6 +144,21 @@ export function CustomerDetailModal({
       notify(err instanceof Error ? err.message : 'Failed to save changes', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleDeletePayment = async (paymentId: string) => {
+    setDeletingPaymentId(paymentId);
+    try {
+      await api.deleteCustomerPayment(customer.id, paymentId);
+      queryClient.invalidateQueries({ queryKey: ['customer-payments', customer.id] });
+      queryClient.invalidateQueries({ queryKey: ['overview'] });
+      queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
+      notify('Payment entry removed from ledger', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not delete payment', 'error');
+    } finally {
+      setDeletingPaymentId(null);
     }
   };
 
@@ -166,20 +232,117 @@ export function CustomerDetailModal({
           </div>
           <div>
             <span className="text-zinc-500">Payment</span>
-            <div className="mt-1">
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
               <PaymentStatusBadge status={customer.payment_status} />
+              {customer.billing_cycle !== 'comped' && (
+                <span className="font-medium text-zinc-200 tabular-nums">
+                  {formatCurrency(customer.effective_price_cents, currency)}/
+                  {formatBillingCycleShort(customer.billing_cycle)}
+                </span>
+              )}
             </div>
           </div>
           <div>
-            <span className="text-zinc-500">TorBox Auth ID</span>
-            <div className="mt-1 truncate font-mono text-zinc-200" title={customer.torbox_auth_id ?? ''}>
-              {customer.torbox_auth_id || '—'}
+            <span className="text-zinc-500">Next Payment Due</span>
+            <div
+              className={`mt-1 tabular-nums ${
+                dueInfo.overdue
+                  ? 'font-medium text-rose-400'
+                  : dueInfo.dueSoon
+                    ? 'font-medium text-amber-300'
+                    : 'text-zinc-200'
+              }`}
+            >
+              {customer.billing_cycle === 'comped'
+                ? 'Comped'
+                : customer.next_payment_due_at
+                  ? `${formatShortDate(customer.next_payment_due_at)} (${dueInfo.label})`
+                  : 'Not set'}
             </div>
           </div>
           <div>
-            <span className="text-zinc-500">Premium Expires</span>
+            <span className="text-zinc-500">TorBox Pool Expires</span>
             <div className="mt-1 text-zinc-200">{formatDateTime(customer.premium_expires_at)}</div>
           </div>
+        </div>
+
+        {/* Payment Ledger & 1-Click Record Payment */}
+        <div className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-zinc-100">
+                <Receipt className="h-4 w-4 text-emerald-400" />
+                Payment History
+              </h2>
+              <p className="text-xs text-zinc-400 tabular-nums">
+                {paymentsQuery.data
+                  ? `${paymentsQuery.data.total_count} logged · ${formatCurrency(paymentsQuery.data.total_paid_cents, currency)} lifetime collected`
+                  : 'Loading ledger…'}
+              </p>
+            </div>
+            {customer.status !== 'removed' && customer.billing_cycle !== 'comped' && (
+              <button
+                type="button"
+                onClick={() => onRecordPayment(customer)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-emerald-500"
+              >
+                <DollarSign className="h-3.5 w-3.5" />
+                Record Payment
+              </button>
+            )}
+          </div>
+
+          {paymentsQuery.isLoading ? (
+            <p className="mt-3 text-xs text-zinc-500">Loading payment history…</p>
+          ) : (paymentsQuery.data?.items.length ?? 0) === 0 ? (
+            <p className="mt-3 text-xs text-zinc-500">
+              No payments logged yet. Click &ldquo;Record Payment&rdquo; when they send Zelle/Venmo to track cash flow and auto-advance their due date.
+            </p>
+          ) : (
+            <div className="mt-3 max-h-40 divide-y divide-zinc-800/80 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-900/50">
+              {paymentsQuery.data?.items.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-emerald-300 tabular-nums">
+                        {formatCurrency(p.amount_cents, currency)}
+                      </span>
+                      <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[11px] text-zinc-300">
+                        {formatPaymentMethodLabel(p.payment_method)}
+                      </span>
+                      {p.period_months && (
+                        <span className="text-[11px] text-zinc-500">
+                          {p.period_months}mo
+                        </span>
+                      )}
+                      <span className="text-zinc-400 tabular-nums">
+                        {formatShortDate(p.paid_at)}
+                      </span>
+                    </div>
+                    {p.notes && (
+                      <p className="mt-0.5 truncate text-[11px] text-zinc-500">{p.notes}</p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePayment(p.id)}
+                    disabled={deletingPaymentId === p.id}
+                    title="Delete mistaken payment entry"
+                    className="shrink-0 rounded p-1 text-zinc-500 transition hover:bg-rose-500/15 hover:text-rose-300 disabled:opacity-40"
+                  >
+                    {deletingPaymentId === p.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Stremio Addon URL Generator */}
@@ -363,7 +526,16 @@ export function CustomerDetailModal({
               <select
                 id="edit-payment"
                 value={paymentStatus}
-                onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                onChange={(e) => {
+                  const next = e.target.value as PaymentStatus;
+                  setPaymentStatus(next);
+                  if (next === 'comped') {
+                    setBillingCycle('comped');
+                    setPriceDollars('0.00');
+                  } else if (billingCycle === 'comped') {
+                    setBillingCycle('monthly');
+                  }
+                }}
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none"
               >
                 <option value="paid">Paid</option>
@@ -371,6 +543,88 @@ export function CustomerDetailModal({
                 <option value="overdue">Overdue</option>
                 <option value="comped">Comped</option>
               </select>
+            </div>
+          </div>
+
+          {/* Per-Customer Billing Fields */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
+            <div>
+              <label htmlFor="edit-cycle" className="block text-xs font-medium text-zinc-300">
+                Billing Cycle
+              </label>
+              <select
+                id="edit-cycle"
+                value={billingCycle}
+                onChange={(e) => {
+                  const next = e.target.value as BillingCycle;
+                  setBillingCycle(next);
+                  if (next === 'comped') {
+                    setPaymentStatus('comped');
+                    setPriceDollars('0.00');
+                  } else if (paymentStatus === 'comped') {
+                    setPaymentStatus('pending');
+                  }
+                }}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none"
+              >
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="yearly">Yearly</option>
+                <option value="comped">Comped</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="edit-price" className="block text-xs font-medium text-zinc-300">
+                Price ($)
+              </label>
+              <input
+                id="edit-price"
+                type="number"
+                step="0.01"
+                min="0"
+                disabled={isComped}
+                value={priceDollars}
+                onChange={(e) => setPriceDollars(e.target.value)}
+                placeholder="Default"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 tabular-nums placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none disabled:opacity-50"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="edit-method" className="block text-xs font-medium text-zinc-300">
+                Payment Method
+              </label>
+              <select
+                id="edit-method"
+                disabled={isComped}
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod | '')}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none disabled:opacity-50"
+              >
+                <option value="">Not set</option>
+                <option value="zelle">Zelle</option>
+                <option value="venmo">Venmo</option>
+                <option value="cashapp">Cash App</option>
+                <option value="paypal">PayPal</option>
+                <option value="apple_pay">Apple Pay</option>
+                <option value="cash">Cash</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="edit-next-due" className="block text-xs font-medium text-zinc-300">
+                Next Due Date
+              </label>
+              <input
+                id="edit-next-due"
+                type="date"
+                disabled={isComped}
+                value={nextDueDate}
+                onChange={(e) => setNextDueDate(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 tabular-nums focus:border-violet-500 focus:outline-none disabled:opacity-50"
+              />
             </div>
           </div>
 

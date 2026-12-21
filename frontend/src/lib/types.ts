@@ -1,5 +1,15 @@
 export type CustomerStatus = 'active' | 'expiring_soon' | 'expired' | 'removed';
 export type PaymentStatus = 'paid' | 'pending' | 'overdue' | 'comped';
+export type BillingCycle = 'monthly' | 'quarterly' | 'yearly' | 'comped';
+export type PaymentMethod =
+  | 'zelle'
+  | 'venmo'
+  | 'cashapp'
+  | 'paypal'
+  | 'apple_pay'
+  | 'cash'
+  | 'other';
+export type TorBoxPlanTier = 'essential' | 'standard' | 'pro' | 'custom';
 export type TemplateType = 'url_template' | 'aiostreams_config';
 
 export type AuditAction =
@@ -12,7 +22,10 @@ export type AuditAction =
   | 'TEMPLATE_UPDATED'
   | 'AIOSTREAMS_PROVISIONED'
   | 'AIOSTREAMS_UPDATED'
-  | 'AIOSTREAMS_DELETED';
+  | 'AIOSTREAMS_DELETED'
+  | 'PAYMENT_RECORDED'
+  | 'PAYMENT_DELETED'
+  | 'BILLING_SETTINGS_UPDATED';
 
 export interface TokenResponse {
   access_token: string;
@@ -47,6 +60,56 @@ export interface RateLimiterStatus {
   next_write_available_in_seconds: number;
 }
 
+export interface BillingSettings {
+  torbox_plan_tier: TorBoxPlanTier;
+  torbox_seat_msrp_cents: number;
+  default_customer_price_cents: number;
+  currency: string;
+  snapshot_lead_days: number;
+  grace_period_days: number;
+  updated_at: string | null;
+}
+
+export interface BillingSettingsUpdate {
+  torbox_plan_tier?: TorBoxPlanTier;
+  torbox_seat_msrp_cents?: number;
+  default_customer_price_cents?: number;
+  currency?: string;
+  snapshot_lead_days?: number;
+  grace_period_days?: number;
+}
+
+export interface TorBoxInvoiceEstimate {
+  billable_seats: number;
+  seat_msrp_cents: number;
+  discount_percent: number;
+  effective_seat_cost_cents: number;
+  gross_cost_cents: number;
+  discount_cents: number;
+  estimated_invoice_cents: number;
+  next_tier_seats_needed: number | null;
+  next_tier_discount_percent: number | null;
+}
+
+export interface BillingOverview {
+  currency: string;
+  mrr_cents: number;
+  collected_this_month_cents: number;
+  collected_total_cents: number;
+  unpaid_overdue_cents: number;
+  paying_customers_count: number;
+  comped_customers_count: number;
+  overdue_count: number;
+  pending_count: number;
+  due_soon_count: number;
+  torbox_invoice: TorBoxInvoiceEstimate;
+  net_profit_mrr_cents: number;
+  net_profit_collected_cents: number;
+  next_snapshot_at: string | null;
+  potential_snapshot_savings_cents: number;
+  settings: BillingSettings;
+}
+
 export interface DashboardOverview {
   vendor: VendorSnapshot | null;
   total_customers: number;
@@ -58,6 +121,7 @@ export interface DashboardOverview {
   expiring_soon_days: number;
   rate_limiter: RateLimiterStatus;
   mock_mode: boolean;
+  billing: BillingOverview | null;
 }
 
 export interface SyncResult {
@@ -86,6 +150,11 @@ export interface Customer {
   status: CustomerStatus;
   premium_expires_at: string | null;
   payment_status: PaymentStatus;
+  billing_cycle: BillingCycle;
+  price_cents: number | null;
+  effective_price_cents: number;
+  payment_method: PaymentMethod | null;
+  next_payment_due_at: string | null;
   notes: string | null;
   created_at: string;
   updated_at: string;
@@ -102,6 +171,11 @@ export interface ProvisionCustomerPayload {
   stremio_email?: string | null;
   stremio_notes?: string | null;
   payment_status: PaymentStatus;
+  billing_cycle?: BillingCycle;
+  price_cents?: number | null;
+  payment_method?: PaymentMethod | null;
+  next_payment_due_at?: string | null;
+  record_initial_payment?: boolean;
   notes?: string | null;
   template_id?: string | null;
 }
@@ -121,8 +195,44 @@ export interface UpdateCustomerPayload {
   stremio_email?: string | null;
   stremio_notes?: string | null;
   payment_status?: PaymentStatus;
+  billing_cycle?: BillingCycle;
+  price_cents?: number | null;
+  payment_method?: PaymentMethod | null;
+  next_payment_due_at?: string | null;
   status?: CustomerStatus;
   notes?: string | null;
+}
+
+export interface PaymentRecord {
+  id: string;
+  customer_id: string;
+  amount_cents: number;
+  payment_method: PaymentMethod;
+  paid_at: string;
+  period_months: number | null;
+  notes: string | null;
+  recorded_by: string;
+  created_at: string;
+}
+
+export interface RecordPaymentPayload {
+  amount_cents?: number | null;
+  payment_method?: PaymentMethod | null;
+  paid_at?: string | null;
+  period_months?: number | null;
+  advance_due_date?: boolean;
+  notes?: string | null;
+}
+
+export interface RecordPaymentResponse {
+  payment: PaymentRecord;
+  customer: Customer;
+}
+
+export interface CustomerPaymentsResponse {
+  items: PaymentRecord[];
+  total_count: number;
+  total_paid_cents: number;
 }
 
 export interface AddonUrlResponse {

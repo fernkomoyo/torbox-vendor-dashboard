@@ -39,6 +39,9 @@ const AUDIT_ACTION_STYLES: Record<AuditAction, string> = {
   AIOSTREAMS_PROVISIONED: 'border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-300',
   AIOSTREAMS_UPDATED: 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300',
   AIOSTREAMS_DELETED: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
+  PAYMENT_RECORDED: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300',
+  PAYMENT_DELETED: 'border-rose-500/30 bg-rose-500/10 text-rose-300',
+  BILLING_SETTINGS_UPDATED: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
 };
 
 export function CustomerStatusBadge({ status }: { status: CustomerStatus }) {

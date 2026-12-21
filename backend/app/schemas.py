@@ -6,7 +6,15 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_serializer, field_validator, model_validator
 
-from app.models import AuditAction, CustomerStatus, PaymentStatus, TemplateType
+from app.models import (
+    AuditAction,
+    BillingCycle,
+    CustomerStatus,
+    PaymentMethod,
+    PaymentStatus,
+    TemplateType,
+    TorBoxPlanTier,
+)
 
 
 def _ensure_utc(value: datetime | None) -> datetime | None:
@@ -63,6 +71,58 @@ class VendorSnapshotOut(UTCBaseModel):
     last_synced_at: datetime | None = None
 
 
+class BillingSettingsOut(UTCBaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    torbox_plan_tier: str
+    torbox_seat_msrp_cents: int
+    default_customer_price_cents: int
+    currency: str
+    snapshot_lead_days: int
+    grace_period_days: int
+    updated_at: datetime | None = None
+
+
+class BillingSettingsUpdate(BaseModel):
+    torbox_plan_tier: TorBoxPlanTier | None = None
+    torbox_seat_msrp_cents: int | None = Field(default=None, ge=0, le=100_000)
+    default_customer_price_cents: int | None = Field(default=None, ge=0, le=1_000_000)
+    currency: str | None = Field(default=None, min_length=3, max_length=8)
+    snapshot_lead_days: int | None = Field(default=None, ge=0, le=30)
+    grace_period_days: int | None = Field(default=None, ge=0, le=30)
+
+
+class TorBoxInvoiceEstimateOut(BaseModel):
+    billable_seats: int
+    seat_msrp_cents: int
+    discount_percent: int
+    effective_seat_cost_cents: int
+    gross_cost_cents: int
+    discount_cents: int
+    estimated_invoice_cents: int
+    next_tier_seats_needed: int | None = None
+    next_tier_discount_percent: int | None = None
+
+
+class BillingOverviewOut(UTCBaseModel):
+    currency: str = "USD"
+    mrr_cents: int
+    collected_this_month_cents: int
+    collected_total_cents: int
+    unpaid_overdue_cents: int
+    paying_customers_count: int
+    comped_customers_count: int
+    overdue_count: int
+    pending_count: int
+    due_soon_count: int
+    torbox_invoice: TorBoxInvoiceEstimateOut
+    net_profit_mrr_cents: int
+    net_profit_collected_cents: int
+    next_snapshot_at: datetime | None = None
+    potential_snapshot_savings_cents: int = 0
+    settings: BillingSettingsOut
+
+
 class DashboardOverviewOut(BaseModel):
     vendor: VendorSnapshotOut | None = None
     total_customers: int
@@ -74,6 +134,7 @@ class DashboardOverviewOut(BaseModel):
     expiring_soon_days: int
     rate_limiter: dict[str, Any]
     mock_mode: bool = False
+    billing: BillingOverviewOut | None = None
 
 
 class SyncResultOut(BaseModel):
@@ -109,6 +170,11 @@ class CustomerOut(UTCBaseModel):
     status: str
     premium_expires_at: datetime | None = None
     payment_status: str
+    billing_cycle: str = BillingCycle.MONTHLY.value
+    price_cents: int | None = None
+    effective_price_cents: int = 0
+    payment_method: str | None = None
+    next_payment_due_at: datetime | None = None
     notes: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -125,10 +191,15 @@ class CustomerProvisionRequest(BaseModel):
     stremio_email: EmailStr | None = None
     stremio_notes: str | None = Field(default=None, max_length=2000)
     payment_status: PaymentStatus = PaymentStatus.PAID
+    billing_cycle: BillingCycle = BillingCycle.MONTHLY
+    price_cents: int | None = Field(default=None, ge=0, le=1_000_000)
+    payment_method: PaymentMethod | None = None
+    next_payment_due_at: datetime | None = None
+    record_initial_payment: bool = True
     notes: str | None = Field(default=None, max_length=2000)
     template_id: uuid.UUID | None = None
 
-    @field_validator("stremio_email", mode="before")
+    @field_validator("stremio_email", "payment_method", mode="before")
     @classmethod
     def empty_string_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -151,15 +222,63 @@ class CustomerUpdateRequest(BaseModel):
     stremio_email: EmailStr | None = None
     stremio_notes: str | None = Field(default=None, max_length=2000)
     payment_status: PaymentStatus | None = None
+    billing_cycle: BillingCycle | None = None
+    price_cents: int | None = Field(default=None, ge=0, le=1_000_000)
+    payment_method: PaymentMethod | None = None
+    next_payment_due_at: datetime | None = None
     status: CustomerStatus | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("stremio_email", mode="before")
+    @field_validator("stremio_email", "payment_method", mode="before")
     @classmethod
     def empty_string_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+
+# --- Payment Ledger Schemas ---
+
+
+class PaymentCreateRequest(BaseModel):
+    amount_cents: int | None = Field(default=None, ge=0, le=1_000_000)
+    payment_method: PaymentMethod | None = None
+    paid_at: datetime | None = None
+    period_months: int | None = Field(default=None, ge=0, le=60)
+    advance_due_date: bool = True
+    notes: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("payment_method", mode="before")
+    @classmethod
+    def empty_method_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class PaymentOut(UTCBaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    customer_id: uuid.UUID
+    amount_cents: int
+    payment_method: str
+    paid_at: datetime
+    period_months: int | None = None
+    notes: str | None = None
+    recorded_by: str
+    created_at: datetime
+
+
+class PaymentRecordResponse(BaseModel):
+    payment: PaymentOut
+    customer: CustomerOut
+
+
+class CustomerPaymentsOut(BaseModel):
+    items: list[PaymentOut]
+    total_count: int
+    total_paid_cents: int
 
 
 class CustomerRemoveRequest(BaseModel):

@@ -3,17 +3,25 @@ import {
   Search,
   Copy,
   Eye,
-  CheckCircle2,
+  DollarSign,
   Trash2,
   UserPlus,
   KeyRound,
 } from 'lucide-react';
 import type { Customer, CustomerStatus, PaymentStatus } from '../lib/types';
-import { formatCountdown, formatShortDate } from '../lib/format';
+import {
+  formatBillingCycleShort,
+  formatCountdown,
+  formatCurrency,
+  formatDueCountdown,
+  formatPaymentMethodLabel,
+  formatShortDate,
+} from '../lib/format';
 import { CustomerStatusBadge, PaymentStatusBadge } from './StatusBadge';
 
 interface CustomersTableProps {
   customers: Customer[];
+  currency?: string;
   isLoading: boolean;
   search: string;
   onSearchChange: (value: string) => void;
@@ -22,16 +30,16 @@ interface CustomersTableProps {
   paymentFilter: PaymentStatus | '';
   onPaymentFilterChange: (value: PaymentStatus | '') => void;
   copyingCustomerId: string | null;
-  markingPaidId: string | null;
   onAddCustomer: () => void;
   onCopyAddonUrl: (customer: Customer) => void;
   onViewDetails: (customer: Customer) => void;
-  onMarkPaid: (customer: Customer) => void;
+  onRecordPayment: (customer: Customer) => void;
   onRequestRemove: (customer: Customer) => void;
 }
 
 export function CustomersTable({
   customers,
+  currency = 'USD',
   isLoading,
   search,
   onSearchChange,
@@ -40,11 +48,10 @@ export function CustomersTable({
   paymentFilter,
   onPaymentFilterChange,
   copyingCustomerId,
-  markingPaidId,
   onAddCustomer,
   onCopyAddonUrl,
   onViewDetails,
-  onMarkPaid,
+  onRecordPayment,
   onRequestRemove,
 }: CustomersTableProps) {
   const captionId = useId();
@@ -126,10 +133,10 @@ export function CustomersTable({
                 Plan &amp; Status
               </th>
               <th scope="col" className="border-b border-zinc-800 px-4 py-3">
-                TorBox Expiration
+                TorBox Pool Exp.
               </th>
               <th scope="col" className="border-b border-zinc-800 px-4 py-3">
-                Payment
+                Billing &amp; Renewal
               </th>
               <th scope="col" className="border-b border-zinc-800 px-4 py-3">
                 Stremio Email
@@ -159,7 +166,10 @@ export function CustomersTable({
             ) : (
               customers.map((customer) => {
                 const exp = formatCountdown(customer.premium_expires_at);
+                const due = formatDueCountdown(customer.next_payment_due_at);
                 const isRemoved = customer.status === 'removed';
+                const isComped =
+                  customer.billing_cycle === 'comped' || customer.payment_status === 'comped';
                 return (
                   <tr
                     key={customer.id}
@@ -204,8 +214,39 @@ export function CustomersTable({
                         {exp.label}
                       </div>
                     </td>
-                    <td data-label="Payment" className="px-4 py-3">
-                      <PaymentStatusBadge status={customer.payment_status} />
+                    <td data-label="Billing & Renewal" className="px-4 py-3 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <PaymentStatusBadge status={customer.payment_status} />
+                        {!isComped && (
+                          <span className="text-xs font-medium text-zinc-200">
+                            {formatCurrency(customer.effective_price_cents, currency)}/
+                            {formatBillingCycleShort(customer.billing_cycle)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-xs">
+                        {isComped ? (
+                          <span className="text-zinc-500">Free / Comped</span>
+                        ) : customer.next_payment_due_at ? (
+                          <span
+                            className={
+                              due.overdue
+                                ? 'font-medium text-rose-400'
+                                : due.dueSoon
+                                  ? 'font-medium text-amber-300'
+                                  : 'text-zinc-400'
+                            }
+                          >
+                            {formatShortDate(customer.next_payment_due_at)} · {due.label}
+                          </span>
+                        ) : (
+                          <span className="text-zinc-500">
+                            {customer.payment_method
+                              ? formatPaymentMethodLabel(customer.payment_method)
+                              : 'No due date'}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td data-label="Stremio Email" className="px-4 py-3 text-zinc-400">
                       <div className="max-w-[180px] truncate">
@@ -236,15 +277,14 @@ export function CustomersTable({
                           <Eye className="h-3.5 w-3.5" />
                         </button>
 
-                        {customer.payment_status !== 'paid' && !isRemoved && (
+                        {!isRemoved && !isComped && (
                           <button
                             type="button"
-                            onClick={() => onMarkPaid(customer)}
-                            disabled={markingPaidId === customer.id}
-                            title="Mark as Paid"
-                            className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1.5 text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+                            onClick={() => onRecordPayment(customer)}
+                            title="Record Payment & advance due date"
+                            className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1.5 text-emerald-300 transition hover:bg-emerald-500/20"
                           >
-                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            <DollarSign className="h-3.5 w-3.5" />
                           </button>
                         )}
 

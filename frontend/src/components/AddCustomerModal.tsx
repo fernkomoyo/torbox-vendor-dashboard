@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
   Copy,
@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import type {
   AddonTemplate,
+  BillingCycle,
+  PaymentMethod,
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
@@ -19,6 +21,7 @@ import { ModalDialog } from './ModalDialog';
 interface AddCustomerModalProps {
   open: boolean;
   templates: AddonTemplate[];
+  defaultPriceCents?: number;
   isSubmitting: boolean;
   result: ProvisionCustomerResponse | null;
   errorMessage: string | null;
@@ -29,6 +32,7 @@ interface AddCustomerModalProps {
 export function AddCustomerModal({
   open,
   templates,
+  defaultPriceCents = 500,
   isSubmitting,
   result,
   errorMessage,
@@ -41,28 +45,73 @@ export function AddCustomerModal({
   const [email, setEmail] = useState('');
   const [stremioEmail, setStremioEmail] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('paid');
+  const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
+  const [priceDollars, setPriceDollars] = useState((defaultPriceCents / 100).toFixed(2));
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | ''>('zelle');
+  const [recordInitialPayment, setRecordInitialPayment] = useState(true);
   const [templateId, setTemplateId] = useState<string>('');
   const [notes, setNotes] = useState('');
   const [copiedField, setCopiedField] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open && !result) {
+      setPriceDollars((defaultPriceCents / 100).toFixed(2));
+    }
+  }, [open, result, defaultPriceCents]);
 
   const resetAndClose = () => {
     setFullName('');
     setEmail('');
     setStremioEmail('');
     setPaymentStatus('paid');
+    setBillingCycle('monthly');
+    setPriceDollars((defaultPriceCents / 100).toFixed(2));
+    setPaymentMethod('zelle');
+    setRecordInitialPayment(true);
     setTemplateId('');
     setNotes('');
     setCopiedField(null);
     onClose();
   };
 
+  const handleCycleChange = (next: BillingCycle) => {
+    setBillingCycle(next);
+    if (next === 'comped') {
+      setPaymentStatus('comped');
+      setPriceDollars('0.00');
+    } else if (paymentStatus === 'comped') {
+      setPaymentStatus('paid');
+      setPriceDollars((defaultPriceCents / 100).toFixed(2));
+    }
+  };
+
+  const handlePaymentStatusChange = (next: PaymentStatus) => {
+    setPaymentStatus(next);
+    if (next === 'comped') {
+      setBillingCycle('comped');
+      setPriceDollars('0.00');
+    } else if (billingCycle === 'comped') {
+      setBillingCycle('monthly');
+      setPriceDollars((defaultPriceCents / 100).toFixed(2));
+    }
+  };
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    const isComped = billingCycle === 'comped' || paymentStatus === 'comped';
+    const parsedPriceCents = isComped
+      ? 0
+      : Math.max(0, Math.round((parseFloat(priceDollars) || 0) * 100));
+
     onSubmit({
       full_name: fullName.trim(),
       email: email.trim(),
       stremio_email: stremioEmail.trim() || null,
       payment_status: paymentStatus,
+      billing_cycle: billingCycle,
+      price_cents: parsedPriceCents,
+      payment_method: isComped ? null : paymentMethod || null,
+      record_initial_payment: !isComped && paymentStatus === 'paid' && recordInitialPayment,
       template_id: templateId || defaultTemplate?.id || null,
       notes: notes.trim() || null,
     });
@@ -245,7 +294,7 @@ export function AddCustomerModal({
               <select
                 id="prov-payment"
                 value={paymentStatus}
-                onChange={(e) => setPaymentStatus(e.target.value as PaymentStatus)}
+                onChange={(e) => handlePaymentStatusChange(e.target.value as PaymentStatus)}
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none"
               >
                 <option value="paid">Paid</option>
@@ -255,6 +304,75 @@ export function AddCustomerModal({
               </select>
             </div>
           </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <label htmlFor="prov-cycle" className="block text-xs font-medium text-zinc-300">
+                Billing Cycle
+              </label>
+              <select
+                id="prov-cycle"
+                value={billingCycle}
+                onChange={(e) => handleCycleChange(e.target.value as BillingCycle)}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none"
+              >
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly (3 mo)</option>
+                <option value="yearly">Yearly (12 mo)</option>
+                <option value="comped">Comped (Free)</option>
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="prov-price" className="block text-xs font-medium text-zinc-300">
+                Price ($)
+              </label>
+              <input
+                id="prov-price"
+                type="number"
+                step="0.01"
+                min="0"
+                disabled={billingCycle === 'comped'}
+                value={priceDollars}
+                onChange={(e) => setPriceDollars(e.target.value)}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 tabular-nums focus:border-violet-500 focus:outline-none disabled:opacity-50"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="prov-method" className="block text-xs font-medium text-zinc-300">
+                Payment Method
+              </label>
+              <select
+                id="prov-method"
+                disabled={billingCycle === 'comped'}
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod | '')}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none disabled:opacity-50"
+              >
+                <option value="">Not set</option>
+                <option value="zelle">Zelle</option>
+                <option value="venmo">Venmo</option>
+                <option value="cashapp">Cash App</option>
+                <option value="paypal">PayPal</option>
+                <option value="apple_pay">Apple Pay</option>
+                <option value="cash">Cash</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          </div>
+
+          {paymentStatus === 'paid' && billingCycle !== 'comped' && (
+            <label className="flex items-center gap-2 rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-3 py-2 text-xs text-emerald-200">
+              <input
+                type="checkbox"
+                checked={recordInitialPayment}
+                onChange={(e) => setRecordInitialPayment(e.target.checked)}
+                className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+              />
+              <span>Log initial payment in ledger &amp; automatically set next renewal due date</span>
+            </label>
+          )}
 
           {templates.length > 0 && (
             <div>

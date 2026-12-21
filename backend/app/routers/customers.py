@@ -17,11 +17,15 @@ from app.deps import (
 from app.models import (
     AddonTemplate,
     AuditAction,
+    BillingCycle,
     Customer,
     CustomerStatus,
+    Payment,
+    PaymentMethod,
     PaymentStatus,
     TemplateType,
     VendorSnapshot,
+    utcnow,
 )
 from app.schemas import (
     AddonUrlRequest,
@@ -29,11 +33,15 @@ from app.schemas import (
     AdminUser,
     CustomerListOut,
     CustomerOut,
+    CustomerPaymentsOut,
     CustomerProvisionRequest,
     CustomerProvisionResponse,
     CustomerRemoveRequest,
     CustomerRemoveResponse,
     CustomerUpdateRequest,
+    PaymentCreateRequest,
+    PaymentOut,
+    PaymentRecordResponse,
     RevealTokenResponse,
 )
 from app.services.addon_url import render_addon_urls
@@ -41,6 +49,13 @@ from app.services.aiostreams import (
     AIOStreamsAPIError,
     AIOStreamsClient,
     normalize_instance_url,
+)
+from app.services.billing import (
+    advance_due_date,
+    cycle_to_months,
+    effective_price_cents,
+    ensure_utc,
+    get_or_create_billing_settings,
 )
 from app.services.crypto import TokenCipher, TokenDecryptionError
 from app.services.rate_limiter import HourlyRateLimitExceeded
@@ -301,8 +316,8 @@ async def list_customers(
             )
         )
 
-    if payment_status is not None:
-        query = query.where(Customer.payment_status == payment_status.value)
+    billing_settings = await get_or_create_billing_settings(db)
+    await db.commit()
 
     result = await db.execute(query)
     customers = list(result.scalars().all())
@@ -316,8 +331,14 @@ async def list_customers(
         )
         if status_filter is not None and effective_status != status_filter.value:
             continue
-        dto = serialize_customer(customer)
-        dto.status = effective_status
+        dto = serialize_customer(
+            customer,
+            default_price_cents=billing_settings.default_customer_price_cents,
+            grace_period_days=billing_settings.grace_period_days,
+            effective_status=effective_status,
+        )
+        if payment_status is not None and dto.payment_status != payment_status.value:
+            continue
         items.append(dto)
 
     return CustomerListOut(items=items, total=len(items))
@@ -406,11 +427,38 @@ async def provision_customer(
         if snapshot.current_users < snapshot.users_allowed or snapshot.users_allowed == 0:
             snapshot.current_users += 1
 
+    billing_settings = await get_or_create_billing_settings(db)
     encrypted_token = cipher.encrypt(api_token) if api_token else None
     derived_status = derive_customer_status(
         premium_expires_at,
         expiring_soon_days=settings.expiring_soon_days,
     )
+
+    billing_cycle_val = payload.billing_cycle.value
+    payment_status_val = payload.payment_status.value
+    if billing_cycle_val == BillingCycle.COMPED.value or payment_status_val == PaymentStatus.COMPED.value:
+        billing_cycle_val = BillingCycle.COMPED.value
+        payment_status_val = PaymentStatus.COMPED.value
+
+    resolved_price_cents = (
+        0
+        if billing_cycle_val == BillingCycle.COMPED.value
+        else (
+            payload.price_cents
+            if payload.price_cents is not None
+            else billing_settings.default_customer_price_cents
+        )
+    )
+    resolved_method = payload.payment_method.value if payload.payment_method else None
+
+    now_utc = utcnow()
+    next_due = ensure_utc(payload.next_payment_due_at)
+    if (
+        next_due is None
+        and billing_cycle_val != BillingCycle.COMPED.value
+        and payment_status_val == PaymentStatus.PAID.value
+    ):
+        next_due = advance_due_date(None, cycle_to_months(billing_cycle_val), paid_at=now_utc)
 
     if existing is not None:
         customer = existing
@@ -422,7 +470,11 @@ async def provision_customer(
         customer.plan_name = plan_name
         customer.status = derived_status
         customer.premium_expires_at = premium_expires_at
-        customer.payment_status = payload.payment_status.value
+        customer.payment_status = payment_status_val
+        customer.billing_cycle = billing_cycle_val
+        customer.price_cents = resolved_price_cents
+        customer.payment_method = resolved_method
+        customer.next_payment_due_at = next_due
         customer.notes = payload.notes
     else:
         customer = Customer(
@@ -435,12 +487,46 @@ async def provision_customer(
             plan_name=plan_name,
             status=derived_status,
             premium_expires_at=premium_expires_at,
-            payment_status=payload.payment_status.value,
+            payment_status=payment_status_val,
+            billing_cycle=billing_cycle_val,
+            price_cents=resolved_price_cents,
+            payment_method=resolved_method,
+            next_payment_due_at=next_due,
             notes=payload.notes,
         )
         db.add(customer)
 
     await db.flush()
+
+    if (
+        payload.record_initial_payment
+        and payment_status_val == PaymentStatus.PAID.value
+        and billing_cycle_val != BillingCycle.COMPED.value
+        and resolved_price_cents > 0
+    ):
+        initial_payment = Payment(
+            customer_id=customer.id,
+            amount_cents=resolved_price_cents,
+            payment_method=resolved_method or PaymentMethod.ZELLE.value,
+            paid_at=now_utc,
+            period_months=cycle_to_months(billing_cycle_val),
+            notes="Initial signup payment",
+            recorded_by=admin.email,
+        )
+        db.add(initial_payment)
+        await record_audit_log(
+            db,
+            action=AuditAction.PAYMENT_RECORDED,
+            actor=admin.email,
+            target_customer_id=customer.id,
+            target_email=customer.email,
+            details={
+                "amount_cents": resolved_price_cents,
+                "payment_method": initial_payment.payment_method,
+                "period_months": initial_payment.period_months,
+                "source": "initial_provision",
+            },
+        )
 
     await record_audit_log(
         db,
@@ -451,7 +537,9 @@ async def provision_customer(
         details={
             "torbox_auth_id": auth_id,
             "account_existed": reg_result.account_existed,
-            "payment_status": payload.payment_status.value,
+            "payment_status": payment_status_val,
+            "billing_cycle": billing_cycle_val,
+            "price_cents": resolved_price_cents,
             "token_stored": bool(encrypted_token),
         },
     )
@@ -486,7 +574,11 @@ async def provision_customer(
     await db.refresh(customer)
 
     return CustomerProvisionResponse(
-        customer=serialize_customer(customer),
+        customer=serialize_customer(
+            customer,
+            default_price_cents=billing_settings.default_customer_price_cents,
+            grace_period_days=billing_settings.grace_period_days,
+        ),
         generated_password=reg_result.password,
         account_existed=reg_result.account_existed,
         addon_setup_url=addon_setup_url,
@@ -505,13 +597,19 @@ async def get_customer(
 ) -> CustomerOut:
     _ = admin
     customer = await _get_customer_or_404(db, customer_id)
-    dto = serialize_customer(customer)
-    dto.status = derive_customer_status(
+    billing_settings = await get_or_create_billing_settings(db)
+    await db.commit()
+    eff_status = derive_customer_status(
         customer.premium_expires_at,
         expiring_soon_days=settings.expiring_soon_days,
         current_status=customer.status,
     )
-    return dto
+    return serialize_customer(
+        customer,
+        default_price_cents=billing_settings.default_customer_price_cents,
+        grace_period_days=billing_settings.grace_period_days,
+        effective_status=eff_status,
+    )
 
 
 @router.patch("/{customer_id}", response_model=CustomerOut)
@@ -520,8 +618,10 @@ async def update_customer(
     payload: CustomerUpdateRequest,
     db: AsyncSession = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
 ) -> CustomerOut:
     customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
     changes: dict[str, object] = {}
 
     if payload.full_name is not None:
@@ -536,6 +636,26 @@ async def update_customer(
     if payload.payment_status is not None:
         customer.payment_status = payload.payment_status.value
         changes["payment_status"] = customer.payment_status
+    if payload.billing_cycle is not None:
+        customer.billing_cycle = payload.billing_cycle.value
+        changes["billing_cycle"] = customer.billing_cycle
+        if payload.billing_cycle == BillingCycle.COMPED:
+            customer.payment_status = PaymentStatus.COMPED.value
+            customer.price_cents = 0
+            customer.next_payment_due_at = None
+        elif customer.payment_status == PaymentStatus.COMPED.value and payload.payment_status is None:
+            customer.payment_status = PaymentStatus.PENDING.value
+    if "price_cents" in payload.model_fields_set:
+        customer.price_cents = payload.price_cents
+        changes["price_cents"] = customer.price_cents
+    if "payment_method" in payload.model_fields_set:
+        customer.payment_method = payload.payment_method.value if payload.payment_method else None
+        changes["payment_method"] = customer.payment_method
+    if "next_payment_due_at" in payload.model_fields_set:
+        customer.next_payment_due_at = ensure_utc(payload.next_payment_due_at)
+        changes["next_payment_due_at"] = (
+            customer.next_payment_due_at.isoformat() if customer.next_payment_due_at else None
+        )
     if payload.status is not None:
         customer.status = payload.status.value
         changes["status"] = customer.status
@@ -555,7 +675,169 @@ async def update_customer(
 
     await db.commit()
     await db.refresh(customer)
-    return serialize_customer(customer)
+    eff_status = derive_customer_status(
+        customer.premium_expires_at,
+        expiring_soon_days=settings.expiring_soon_days,
+        current_status=customer.status,
+    )
+    return serialize_customer(
+        customer,
+        default_price_cents=billing_settings.default_customer_price_cents,
+        grace_period_days=billing_settings.grace_period_days,
+        effective_status=eff_status,
+    )
+
+
+@router.get("/{customer_id}/payments", response_model=CustomerPaymentsOut)
+async def list_customer_payments(
+    customer_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> CustomerPaymentsOut:
+    _ = admin
+    await _get_customer_or_404(db, customer_id)
+    res = await db.execute(
+        select(Payment)
+        .where(Payment.customer_id == customer_id)
+        .order_by(Payment.paid_at.desc(), Payment.created_at.desc())
+    )
+    payments = list(res.scalars().all())
+    return CustomerPaymentsOut(
+        items=[PaymentOut.model_validate(p) for p in payments],
+        total_count=len(payments),
+        total_paid_cents=sum(p.amount_cents for p in payments),
+    )
+
+
+@router.post(
+    "/{customer_id}/payments",
+    response_model=PaymentRecordResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def record_customer_payment(
+    customer_id: uuid.UUID,
+    payload: PaymentCreateRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
+) -> PaymentRecordResponse:
+    """Record a payment in the ledger, mark customer Paid, and advance next_payment_due_at."""
+    customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
+    req = payload or PaymentCreateRequest()
+
+    amount = (
+        req.amount_cents
+        if req.amount_cents is not None
+        else effective_price_cents(customer, billing_settings.default_customer_price_cents)
+    )
+    method = (
+        req.payment_method.value
+        if req.payment_method is not None
+        else (customer.payment_method or PaymentMethod.ZELLE.value)
+    )
+    paid_at = ensure_utc(req.paid_at) or utcnow()
+    months = (
+        req.period_months
+        if req.period_months is not None
+        else cycle_to_months(customer.billing_cycle)
+    )
+
+    payment = Payment(
+        customer_id=customer.id,
+        amount_cents=amount,
+        payment_method=method,
+        paid_at=paid_at,
+        period_months=months if months > 0 else None,
+        notes=req.notes.strip() if req.notes and req.notes.strip() else None,
+        recorded_by=admin.email,
+    )
+    db.add(payment)
+
+    previous_due = customer.next_payment_due_at
+    if customer.billing_cycle != BillingCycle.COMPED.value:
+        customer.payment_status = PaymentStatus.PAID.value
+        if not customer.payment_method:
+            customer.payment_method = method
+        if req.advance_due_date and months > 0:
+            customer.next_payment_due_at = advance_due_date(
+                customer.next_payment_due_at,
+                months,
+                paid_at=paid_at,
+            )
+
+    await db.flush()
+    await record_audit_log(
+        db,
+        action=AuditAction.PAYMENT_RECORDED,
+        actor=admin.email,
+        target_customer_id=customer.id,
+        target_email=customer.email,
+        details={
+            "payment_id": str(payment.id),
+            "amount_cents": amount,
+            "payment_method": method,
+            "period_months": payment.period_months,
+            "previous_due_at": previous_due.isoformat() if previous_due else None,
+            "next_payment_due_at": (
+                customer.next_payment_due_at.isoformat() if customer.next_payment_due_at else None
+            ),
+        },
+    )
+    await db.commit()
+    await db.refresh(payment)
+    await db.refresh(customer)
+
+    eff_status = derive_customer_status(
+        customer.premium_expires_at,
+        expiring_soon_days=settings.expiring_soon_days,
+        current_status=customer.status,
+    )
+    return PaymentRecordResponse(
+        payment=PaymentOut.model_validate(payment),
+        customer=serialize_customer(
+            customer,
+            default_price_cents=billing_settings.default_customer_price_cents,
+            grace_period_days=billing_settings.grace_period_days,
+            effective_status=eff_status,
+        ),
+    )
+
+
+@router.delete(
+    "/{customer_id}/payments/{payment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def delete_customer_payment(
+    customer_id: uuid.UUID,
+    payment_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> None:
+    customer = await _get_customer_or_404(db, customer_id)
+    res = await db.execute(
+        select(Payment).where(Payment.id == payment_id, Payment.customer_id == customer.id)
+    )
+    payment = res.scalar_one_or_none()
+    if payment is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Payment record not found.")
+
+    details = {
+        "payment_id": str(payment.id),
+        "amount_cents": payment.amount_cents,
+        "payment_method": payment.payment_method,
+        "paid_at": payment.paid_at.isoformat() if payment.paid_at else None,
+    }
+    await db.delete(payment)
+    await record_audit_log(
+        db,
+        action=AuditAction.PAYMENT_DELETED,
+        actor=admin.email,
+        target_customer_id=customer.id,
+        target_email=customer.email,
+        details=details,
+    )
+    await db.commit()
 
 
 @router.post("/{customer_id}/mark-paid", response_model=CustomerOut)
@@ -563,10 +845,19 @@ async def mark_customer_paid(
     customer_id: uuid.UUID,
     db: AsyncSession = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
+    settings: Settings = Depends(get_settings),
 ) -> CustomerOut:
     customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
     previous = customer.payment_status
     customer.payment_status = PaymentStatus.PAID.value
+    if customer.billing_cycle != BillingCycle.COMPED.value:
+        months = cycle_to_months(customer.billing_cycle)
+        if months > 0:
+            now_utc = utcnow()
+            due = ensure_utc(customer.next_payment_due_at)
+            if due is None or due <= now_utc:
+                customer.next_payment_due_at = advance_due_date(due, months, paid_at=now_utc)
     await record_audit_log(
         db,
         action=AuditAction.CUSTOMER_UPDATED,
@@ -577,7 +868,17 @@ async def mark_customer_paid(
     )
     await db.commit()
     await db.refresh(customer)
-    return serialize_customer(customer)
+    eff_status = derive_customer_status(
+        customer.premium_expires_at,
+        expiring_soon_days=settings.expiring_soon_days,
+        current_status=customer.status,
+    )
+    return serialize_customer(
+        customer,
+        default_price_cents=billing_settings.default_customer_price_cents,
+        grace_period_days=billing_settings.grace_period_days,
+        effective_status=eff_status,
+    )
 
 
 @router.post("/{customer_id}/refresh-token", response_model=CustomerOut)
@@ -629,9 +930,14 @@ async def refresh_customer_token(
         target_email=customer.email,
         details={"source": "torbox_getaccount_refresh", "revealed_to_client": False},
     )
+    billing_settings = await get_or_create_billing_settings(db)
     await db.commit()
     await db.refresh(customer)
-    return serialize_customer(customer)
+    return serialize_customer(
+        customer,
+        default_price_cents=billing_settings.default_customer_price_cents,
+        grace_period_days=billing_settings.grace_period_days,
+    )
 
 
 @router.post("/{customer_id}/addon-url", response_model=AddonUrlResponse)

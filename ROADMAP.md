@@ -27,26 +27,29 @@ A clear, phased plan for turning this dashboard into a complete, low-maintenance
 
 ---
 
-## Phase 1: Per-Customer Billing, Renewals & Profit Tracking *(Next Up)*
+## Phase 1: Per-Customer Billing, Renewals & Profit Tracking ✅
 
-Because TorBox Vendor pools share a single `paid_until` date across all seats, this tracks individual renewals and cash flow cleanly.
+Because TorBox Partner accounts bill for your exact active headcount **7 days before `paid_until`** (every 31 days) with automatic volume discounts (`0%` for 0–10, `10%` for 11–50, `20%` for 51–100, `30%` for 101+ seats), this tracks individual customer renewals, cash flow, and upcoming TorBox invoices cleanly.
 
-- [ ] **Per-customer billing fields** on `customers`:
+- [x] **Per-customer billing fields** on `customers`:
   - `billing_cycle` (`monthly`, `quarterly`, `yearly`, `comped`)
   - `price_cents` (custom per person or default plan price)
-  - `payment_method` (`zelle`, `venmo`, `cashapp`, `paypal`, `cash`, `other`)
+  - `payment_method` (`zelle`, `venmo`, `cashapp`, `paypal`, `apple_pay`, `cash`, `other`)
   - `next_payment_due_at` (independent of TorBox `paid_until`)
-- [ ] **Payment Ledger (`payments` table):**
+- [x] **Payment Ledger (`payments` table):**
   - 1-click **"Record Payment"** action (amount, method, date, note)
   - Automatically advances `next_payment_due_at` by +1 / +3 / +12 months and marks customer `paid`
-  - View payment history inside Customer Details
-- [ ] **Auto-Overdue Detection:** Automatically flag active non-comped customers as `overdue` once `next_payment_due_at` passes
-- [ ] **Revenue & Net Profit Overview Cards:**
-  - Monthly Recurring Revenue (MRR), collected this month, unpaid/overdue total, and Net Profit vs. your configurable TorBox vendor monthly cost
+  - View & manage payment history inside Customer Details
+- [x] **Auto-Overdue Detection:** Automatically flag active non-comped customers as `overdue` once `next_payment_due_at` (+ optional grace period) passes
+- [x] **Revenue, TorBox Invoice & Net Profit Overview Cards:**
+  - Monthly Recurring Revenue (MRR), collected this month, unpaid/overdue total
+  - Auto-calculated **Estimated Next TorBox Invoice** using official TorBox Partner volume discount tiers (`0% / 10% / 20% / 30%`) and editable plan tier (Essential \$3 / Standard \$5 / Pro \$10 / Custom)
+  - **7-Day Snapshot Countdown** (`paid_until - 7d`) flagging overdue seats to collect or remove before TorBox snapshots your headcount
+  - Live **Net Profit** (`MRR - Est. TorBox Invoice`)
 
 ---
 
-## Phase 2: 1-Click Onboarding & Customer Messaging
+## Phase 2: 1-Click Onboarding & Customer Messaging *(Next Up)*
 
 Eliminate repetitive copy-pasting when setting up new people or chasing renewals.
 

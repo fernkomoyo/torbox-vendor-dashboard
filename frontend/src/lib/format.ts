@@ -73,3 +73,102 @@ export function formatRelativeTime(iso: string | null | undefined): string {
   const diffDays = Math.floor(diffHr / 24);
   return `${diffDays}d ago`;
 }
+
+export function formatCurrency(cents: number | null | undefined, currency = 'USD'): string {
+  const safeCents = typeof cents === 'number' && Number.isFinite(cents) ? cents : 0;
+  try {
+    return new Intl.NumberFormat(undefined, {
+      style: 'currency',
+      currency: currency || 'USD',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(safeCents / 100);
+  } catch {
+    return `$${(safeCents / 100).toFixed(2)}`;
+  }
+}
+
+export function formatBillingCycleShort(cycle: string | null | undefined): string {
+  switch (cycle) {
+    case 'monthly':
+      return 'mo';
+    case 'quarterly':
+      return 'qtr';
+    case 'yearly':
+      return 'yr';
+    case 'comped':
+      return 'comped';
+    default:
+      return cycle || 'mo';
+  }
+}
+
+export function formatPaymentMethodLabel(method: string | null | undefined): string {
+  switch (method) {
+    case 'zelle':
+      return 'Zelle';
+    case 'venmo':
+      return 'Venmo';
+    case 'cashapp':
+      return 'Cash App';
+    case 'paypal':
+      return 'PayPal';
+    case 'apple_pay':
+      return 'Apple Pay';
+    case 'cash':
+      return 'Cash';
+    case 'other':
+      return 'Other';
+    default:
+      return '—';
+  }
+}
+
+export function formatDueCountdown(iso: string | null | undefined): {
+  label: string;
+  daysRemaining: number | null;
+  overdue: boolean;
+  dueSoon: boolean;
+} {
+  if (!iso) return { label: 'No due date', daysRemaining: null, overdue: false, dueSoon: false };
+  const target = new Date(iso).getTime();
+  if (Number.isNaN(target)) {
+    return { label: 'Invalid date', daysRemaining: null, overdue: false, dueSoon: false };
+  }
+  const diffMs = target - Date.now();
+  if (diffMs < 0) {
+    const daysPast = Math.max(1, Math.ceil(Math.abs(diffMs) / 86_400_000));
+    return {
+      label: `${daysPast}d overdue`,
+      daysRemaining: -daysPast,
+      overdue: true,
+      dueSoon: false,
+    };
+  }
+  const days = Math.floor(diffMs / 86_400_000);
+  if (days === 0) {
+    return { label: 'Due today', daysRemaining: 0, overdue: false, dueSoon: true };
+  }
+  return {
+    label: `Due in ${days}d`,
+    daysRemaining: days,
+    overdue: false,
+    dueSoon: days <= 7,
+  };
+}
+
+export function toDateInputValue(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function fromDateInputValue(value: string): string | null {
+  if (!value.trim()) return null;
+  // Store at 23:59:59 UTC on the selected calendar day so it doesn't flip overdue prematurely
+  return new Date(`${value.trim()}T23:59:59Z`).toISOString();
+}

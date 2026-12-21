@@ -42,6 +42,12 @@ CREATE TABLE IF NOT EXISTS public.customers (
     premium_expires_at TIMESTAMPTZ,
     payment_status VARCHAR(32) NOT NULL DEFAULT 'pending'
         CHECK (payment_status IN ('paid', 'pending', 'overdue', 'comped')),
+    billing_cycle VARCHAR(32) NOT NULL DEFAULT 'monthly'
+        CHECK (billing_cycle IN ('monthly', 'quarterly', 'yearly', 'comped')),
+    price_cents INTEGER,
+    payment_method VARCHAR(32)
+        CHECK (payment_method IS NULL OR payment_method IN ('zelle', 'venmo', 'cashapp', 'paypal', 'apple_pay', 'cash', 'other')),
+    next_payment_due_at TIMESTAMPTZ,
     notes TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -50,6 +56,38 @@ CREATE TABLE IF NOT EXISTS public.customers (
 CREATE INDEX IF NOT EXISTS ix_customers_status ON public.customers (status);
 CREATE INDEX IF NOT EXISTS ix_customers_payment_status ON public.customers (payment_status);
 CREATE INDEX IF NOT EXISTS ix_customers_premium_expires_at ON public.customers (premium_expires_at);
+CREATE INDEX IF NOT EXISTS ix_customers_next_payment_due_at ON public.customers (next_payment_due_at);
+
+-- 2b. Per-customer payment ledger
+CREATE TABLE IF NOT EXISTS public.payments (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    customer_id UUID NOT NULL REFERENCES public.customers(id) ON DELETE CASCADE,
+    amount_cents INTEGER NOT NULL,
+    payment_method VARCHAR(32) NOT NULL DEFAULT 'zelle'
+        CHECK (payment_method IN ('zelle', 'venmo', 'cashapp', 'paypal', 'apple_pay', 'cash', 'other')),
+    paid_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    period_months INTEGER,
+    notes TEXT,
+    recorded_by VARCHAR(255) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_payments_customer_id ON public.payments (customer_id);
+CREATE INDEX IF NOT EXISTS ix_payments_paid_at ON public.payments (paid_at DESC);
+
+-- 2c. Operator billing settings & TorBox Partner cost tier
+CREATE TABLE IF NOT EXISTS public.billing_settings (
+    id SERIAL PRIMARY KEY,
+    torbox_plan_tier VARCHAR(32) NOT NULL DEFAULT 'essential'
+        CHECK (torbox_plan_tier IN ('essential', 'standard', 'pro', 'custom')),
+    torbox_seat_msrp_cents INTEGER NOT NULL DEFAULT 300,
+    default_customer_price_cents INTEGER NOT NULL DEFAULT 500,
+    currency VARCHAR(8) NOT NULL DEFAULT 'USD',
+    snapshot_lead_days INTEGER NOT NULL DEFAULT 7,
+    grace_period_days INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- 3. Configurable Stremio addon templates (URL templates or AIOStreams v2 JSON configs)
 CREATE TABLE IF NOT EXISTS public.addon_templates (
@@ -79,7 +117,10 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
             'TEMPLATE_UPDATED',
             'AIOSTREAMS_PROVISIONED',
             'AIOSTREAMS_UPDATED',
-            'AIOSTREAMS_DELETED'
+            'AIOSTREAMS_DELETED',
+            'PAYMENT_RECORDED',
+            'PAYMENT_DELETED',
+            'BILLING_SETTINGS_UPDATED'
         )),
     actor VARCHAR(255) NOT NULL,
     target_customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
@@ -115,8 +156,15 @@ CREATE TRIGGER trg_addon_templates_updated_at
     BEFORE UPDATE ON public.addon_templates
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+DROP TRIGGER IF EXISTS trg_billing_settings_updated_at ON public.billing_settings;
+CREATE TRIGGER trg_billing_settings_updated_at
+    BEFORE UPDATE ON public.billing_settings
+    FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
 -- Enable RLS on Supabase tables (backend connects via Postgres/service role; blocks direct anon access)
 ALTER TABLE public.vendor_snapshot ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.billing_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addon_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;

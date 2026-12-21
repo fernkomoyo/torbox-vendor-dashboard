@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import AsyncSessionLocal, Base, engine
-from app.routers import audit_logs, auth, customers, dashboard, templates
+from app.routers import audit_logs, auth, billing, customers, dashboard, templates
 from app.services.aiostreams import AIOStreamsClient
 from app.services.rate_limiter import TorBoxRateLimiter
 from app.services.sync_service import ensure_default_templates
@@ -73,6 +73,7 @@ def create_app() -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(dashboard.router)
+    app.include_router(billing.router)
     app.include_router(customers.router)
     app.include_router(templates.router)
     app.include_router(audit_logs.router)

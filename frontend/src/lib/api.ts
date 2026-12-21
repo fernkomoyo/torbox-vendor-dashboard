@@ -5,14 +5,19 @@ import type {
   AdminUser,
   AuditAction,
   AuditLogPage,
+  BillingSettings,
+  BillingSettingsUpdate,
   Customer,
   CustomerListResponse,
+  CustomerPaymentsResponse,
   CustomerStatus,
   DashboardOverview,
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
   PushAIOStreamsResult,
+  RecordPaymentPayload,
+  RecordPaymentResponse,
   RemoveCustomerResponse,
   RevealTokenResponse,
   SyncResult,
@@ -106,6 +111,14 @@ export const api = {
       method: 'POST',
     }),
 
+  // Billing Settings
+  getBillingSettings: () => request<BillingSettings>('/api/billing/settings'),
+  updateBillingSettings: (payload: BillingSettingsUpdate) =>
+    request<BillingSettings>('/api/billing/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   // Customers
   listCustomers: (params?: {
     search?: string;
@@ -131,6 +144,17 @@ export const api = {
     }),
   markCustomerPaid: (id: string) =>
     request<Customer>(`/api/customers/${id}/mark-paid`, { method: 'POST' }),
+  listCustomerPayments: (id: string) =>
+    request<CustomerPaymentsResponse>(`/api/customers/${id}/payments`),
+  recordCustomerPayment: (id: string, payload: RecordPaymentPayload) =>
+    request<RecordPaymentResponse>(`/api/customers/${id}/payments`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteCustomerPayment: (customerId: string, paymentId: string) =>
+    request<void>(`/api/customers/${customerId}/payments/${paymentId}`, {
+      method: 'DELETE',
+    }),
   refreshCustomerToken: (id: string) =>
     request<Customer>(`/api/customers/${id}/refresh-token`, { method: 'POST' }),
   generateAddonUrl: (id: string, templateId?: string | null, forceUpdate = false) =>

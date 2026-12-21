@@ -20,6 +20,7 @@ from app.models import (
     utcnow,
 )
 from app.schemas import CustomerOut
+from app.services.billing import derive_effective_payment_status, effective_price_cents
 from app.services.crypto import TokenCipher
 from app.services.torbox_vendor import TorBoxAPIError, TorBoxVendorClient
 
@@ -51,7 +52,20 @@ def derive_customer_status(
     return CustomerStatus.ACTIVE.value
 
 
-def serialize_customer(customer: Customer) -> CustomerOut:
+def serialize_customer(
+    customer: Customer,
+    *,
+    default_price_cents: int = 500,
+    grace_period_days: int = 0,
+    effective_status: str | None = None,
+) -> CustomerOut:
+    status_val = effective_status or customer.status
+    eff_payment_status = derive_effective_payment_status(
+        customer,
+        effective_customer_status=status_val,
+        grace_period_days=grace_period_days,
+    )
+    eff_price = effective_price_cents(customer, default_price_cents)
     return CustomerOut(
         id=customer.id,
         full_name=customer.full_name,
@@ -65,9 +79,14 @@ def serialize_customer(customer: Customer) -> CustomerOut:
         aiostreams_manifest_url=customer.aiostreams_manifest_url,
         has_aiostreams_profile=bool(customer.aiostreams_uuid and customer.aiostreams_manifest_url),
         plan_name=customer.plan_name,
-        status=customer.status,
+        status=status_val,
         premium_expires_at=customer.premium_expires_at,
-        payment_status=customer.payment_status,
+        payment_status=eff_payment_status,
+        billing_cycle=customer.billing_cycle,
+        price_cents=customer.price_cents,
+        effective_price_cents=eff_price,
+        payment_method=customer.payment_method,
+        next_payment_due_at=customer.next_payment_due_at,
         notes=customer.notes,
         created_at=customer.created_at,
         updated_at=customer.updated_at,

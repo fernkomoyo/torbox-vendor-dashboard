@@ -1,18 +1,23 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../lib/api';
+import { formatCurrency } from '../lib/format';
 import type {
+  BillingSettingsUpdate,
   Customer,
   CustomerStatus,
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
+  RecordPaymentPayload,
 } from '../lib/types';
 import { OverviewCards } from '../components/OverviewCards';
 import { CustomersTable } from '../components/CustomersTable';
 import { AddCustomerModal } from '../components/AddCustomerModal';
 import { CustomerDetailModal } from '../components/CustomerDetailModal';
 import { ConfirmRemoveModal } from '../components/ConfirmRemoveModal';
+import { RecordPaymentModal } from '../components/RecordPaymentModal';
+import { BillingSettingsModal } from '../components/BillingSettingsModal';
 import { useToast } from '../components/Toast';
 
 export function DashboardPage() {
@@ -24,13 +29,14 @@ export function DashboardPage() {
   const [paymentFilter, setPaymentFilter] = useState<PaymentStatus | ''>('');
 
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showBillingSettings, setShowBillingSettings] = useState(false);
   const [provisionResult, setProvisionResult] = useState<ProvisionCustomerResponse | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
 
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [recordingPaymentFor, setRecordingPaymentFor] = useState<Customer | null>(null);
   const [removingCustomer, setRemovingCustomer] = useState<Customer | null>(null);
   const [copyingCustomerId, setCopyingCustomerId] = useState<string | null>(null);
-  const [markingPaidId, setMarkingPaidId] = useState<string | null>(null);
 
   const overviewQuery = useQuery({
     queryKey: ['overview'],
@@ -87,6 +93,39 @@ export function DashboardPage() {
     },
   });
 
+  const recordPaymentMutation = useMutation({
+    mutationFn: ({ customer, payload }: { customer: Customer; payload: RecordPaymentPayload }) =>
+      api.recordCustomerPayment(customer.id, payload),
+    onSuccess: (res) => {
+      setRecordingPaymentFor(null);
+      if (selectedCustomer?.id === res.customer.id) {
+        setSelectedCustomer(res.customer);
+      }
+      queryClient.invalidateQueries({ queryKey: ['customer-payments', res.customer.id] });
+      invalidateDashboard();
+      const currency = overviewQuery.data?.billing?.currency ?? 'USD';
+      notify(
+        `Recorded ${formatCurrency(res.payment.amount_cents, currency)} payment for ${res.customer.full_name}`,
+        'success'
+      );
+    },
+    onError: (err) => {
+      notify(err instanceof Error ? err.message : 'Failed to record payment', 'error');
+    },
+  });
+
+  const billingSettingsMutation = useMutation({
+    mutationFn: (payload: BillingSettingsUpdate) => api.updateBillingSettings(payload),
+    onSuccess: () => {
+      setShowBillingSettings(false);
+      invalidateDashboard();
+      notify('Billing & TorBox partner tier settings saved', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof Error ? err.message : 'Failed to save billing settings', 'error');
+    },
+  });
+
   const removeMutation = useMutation({
     mutationFn: ({
       customer,
@@ -128,18 +167,13 @@ export function DashboardPage() {
     }
   };
 
-  const handleMarkPaid = async (customer: Customer) => {
-    setMarkingPaidId(customer.id);
-    try {
-      await api.markCustomerPaid(customer.id);
-      invalidateDashboard();
-      notify(`Marked ${customer.full_name} as Paid`, 'success');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to mark paid', 'error');
-    } finally {
-      setMarkingPaidId(null);
-    }
-  };
+  const currency = overviewQuery.data?.billing?.currency ?? 'USD';
+  const defaultPriceCents =
+    overviewQuery.data?.billing?.settings.default_customer_price_cents ?? 500;
+  const activeBillableSeats =
+    overviewQuery.data?.billing?.torbox_invoice.billable_seats ??
+    overviewQuery.data?.active_customers ??
+    0;
 
   return (
     <div className="space-y-6">
@@ -148,10 +182,13 @@ export function DashboardPage() {
         isLoading={overviewQuery.isLoading}
         isSyncing={syncMutation.isPending}
         onSync={(backfill) => syncMutation.mutate(backfill)}
+        onOpenBillingSettings={() => setShowBillingSettings(true)}
+        onFilterOverdue={() => setPaymentFilter('overdue')}
       />
 
       <CustomersTable
         customers={customersQuery.data?.items ?? []}
+        currency={currency}
         isLoading={customersQuery.isLoading}
         search={search}
         onSearchChange={setSearch}
@@ -160,7 +197,6 @@ export function DashboardPage() {
         paymentFilter={paymentFilter}
         onPaymentFilterChange={setPaymentFilter}
         copyingCustomerId={copyingCustomerId}
-        markingPaidId={markingPaidId}
         onAddCustomer={() => {
           setProvisionResult(null);
           setProvisionError(null);
@@ -168,13 +204,14 @@ export function DashboardPage() {
         }}
         onCopyAddonUrl={handleCopyAddonUrl}
         onViewDetails={(c) => setSelectedCustomer(c)}
-        onMarkPaid={handleMarkPaid}
+        onRecordPayment={(c) => setRecordingPaymentFor(c)}
         onRequestRemove={(c) => setRemovingCustomer(c)}
       />
 
       <AddCustomerModal
         open={showAddModal}
         templates={templatesQuery.data ?? []}
+        defaultPriceCents={defaultPriceCents}
         isSubmitting={provisionMutation.isPending}
         result={provisionResult}
         errorMessage={provisionError}
@@ -189,11 +226,30 @@ export function DashboardPage() {
       <CustomerDetailModal
         customer={selectedCustomer}
         templates={templatesQuery.data ?? []}
+        currency={currency}
         onClose={() => setSelectedCustomer(null)}
         onUpdated={(updated) => {
           setSelectedCustomer(updated);
           invalidateDashboard();
         }}
+        onRecordPayment={(c) => setRecordingPaymentFor(c)}
+      />
+
+      <RecordPaymentModal
+        customer={recordingPaymentFor}
+        currency={currency}
+        isSubmitting={recordPaymentMutation.isPending}
+        onClose={() => setRecordingPaymentFor(null)}
+        onSubmit={(customer, payload) => recordPaymentMutation.mutate({ customer, payload })}
+      />
+
+      <BillingSettingsModal
+        open={showBillingSettings}
+        settings={overviewQuery.data?.billing?.settings ?? null}
+        activeSeats={activeBillableSeats}
+        isSaving={billingSettingsMutation.isPending}
+        onClose={() => setShowBillingSettings(false)}
+        onSave={(payload) => billingSettingsMutation.mutate(payload)}
       />
 
       <ConfirmRemoveModal

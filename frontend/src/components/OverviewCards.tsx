@@ -5,9 +5,20 @@ import {
   AlertTriangle,
   RefreshCw,
   Gauge,
+  DollarSign,
+  Wallet,
+  Receipt,
+  TrendingUp,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { DashboardOverview } from '../lib/types';
-import { formatCountdown, formatDateTime, formatRelativeTime } from '../lib/format';
+import {
+  formatCountdown,
+  formatCurrency,
+  formatDateTime,
+  formatRelativeTime,
+  formatShortDate,
+} from '../lib/format';
 import { VendorStatusBadge } from './StatusBadge';
 
 interface OverviewCardsProps {
@@ -15,28 +26,80 @@ interface OverviewCardsProps {
   isLoading: boolean;
   isSyncing: boolean;
   onSync: (backfillTokens: boolean) => void;
+  onOpenBillingSettings: () => void;
+  onFilterOverdue?: () => void;
 }
 
-export function OverviewCards({ overview, isLoading, isSyncing, onSync }: OverviewCardsProps) {
+export function OverviewCards({
+  overview,
+  isLoading,
+  isSyncing,
+  onSync,
+  onOpenBillingSettings,
+  onFilterOverdue,
+}: OverviewCardsProps) {
   const vendor = overview?.vendor;
+  const billing = overview?.billing;
+  const currency = billing?.currency ?? 'USD';
+
   const currentUsers = vendor?.current_users ?? overview?.active_customers ?? 0;
   const usersAllowed = vendor?.users_allowed ?? 0;
-  const capacityPct = usersAllowed > 0 ? Math.min(100, Math.round((currentUsers / usersAllowed) * 100)) : 0;
+  const capacityPct =
+    usersAllowed > 0 ? Math.min(100, Math.round((currentUsers / usersAllowed) * 100)) : 0;
   const countdown = formatCountdown(vendor?.paid_until);
+  const snapshotCountdown = formatCountdown(billing?.next_snapshot_at);
   const writesRemaining = overview?.rate_limiter?.writes_remaining_this_hour ?? 15;
   const writeLimit = overview?.rate_limiter?.write_limit_per_hour ?? 15;
+
+  const showSnapshotPruneAlert =
+    billing &&
+    billing.overdue_count > 0 &&
+    billing.next_snapshot_at &&
+    (snapshotCountdown.expired ||
+      (snapshotCountdown.daysRemaining !== null && snapshotCountdown.daysRemaining <= 10));
 
   return (
     <section aria-label="Vendor overview" className="space-y-4">
       {overview?.mock_mode && (
         <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
           <span>
-            <strong>Mock Mode Enabled:</strong> Responses are simulated locally (`TORBOX_MOCK_MODE=true`).
-            Disable it and configure `TORBOX_VENDOR_API_KEY` for live TorBox syncing.
+            <strong>Mock Mode Enabled:</strong> Responses are simulated locally
+            (`TORBOX_MOCK_MODE=true`). Disable it and configure `TORBOX_VENDOR_API_KEY` for live
+            TorBox syncing.
           </span>
         </div>
       )}
 
+      {showSnapshotPruneAlert && billing && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-xs text-rose-100">
+          <div className="flex items-center gap-2.5">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>
+              <strong>TorBox Billing Snapshot {snapshotCountdown.expired ? 'Reached' : `in ${snapshotCountdown.label}`}:</strong>{' '}
+              You have <strong>{billing.overdue_count} overdue</strong>{' '}
+              {billing.overdue_count === 1 ? 'customer' : 'customers'} ({formatCurrency(billing.unpaid_overdue_cents, currency)} owed).
+              {billing.potential_snapshot_savings_cents > 0 && (
+                <>
+                  {' '}
+                  Removing unpaid seats before {formatShortDate(billing.next_snapshot_at)} saves{' '}
+                  <strong>{formatCurrency(billing.potential_snapshot_savings_cents, currency)}</strong> on your next TorBox invoice.
+                </>
+              )}
+            </span>
+          </div>
+          {onFilterOverdue && (
+            <button
+              type="button"
+              onClick={onFilterOverdue}
+              className="shrink-0 rounded-lg border border-rose-400/40 bg-rose-500/20 px-3 py-1 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/30"
+            >
+              View Overdue
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Row 1: TorBox Pool & Sync Status */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
         {/* 1. Active Users Capacity */}
         <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
@@ -53,7 +116,11 @@ export function OverviewCards({ overview, isLoading, isSyncing, onSync }: Overvi
           <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
             <div
               className={`h-full rounded-full transition-all ${
-                capacityPct >= 90 ? 'bg-rose-500' : capacityPct >= 75 ? 'bg-amber-400' : 'bg-violet-500'
+                capacityPct >= 90
+                  ? 'bg-rose-500'
+                  : capacityPct >= 75
+                    ? 'bg-amber-400'
+                    : 'bg-violet-500'
               }`}
               style={{ width: `${capacityPct}%` }}
             />
@@ -84,7 +151,7 @@ export function OverviewCards({ overview, isLoading, isSyncing, onSync }: Overvi
           </p>
         </div>
 
-        {/* 3. Paid Until Countdown */}
+        {/* 3. Paid Until & 7-Day Snapshot Countdown */}
         <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
             <span>Vendor Paid Until</span>
@@ -101,29 +168,43 @@ export function OverviewCards({ overview, isLoading, isSyncing, onSync }: Overvi
           >
             {isLoading ? '—' : countdown.label}
           </div>
-          <p className="mt-3 text-xs text-zinc-500">
-            {vendor?.paid_until ? formatDateTime(vendor.paid_until) : 'Sync to fetch renewal date'}
+          <p className="mt-2 text-xs text-zinc-500">
+            {billing?.next_snapshot_at ? (
+              <>
+                Snapshot: <span className="text-zinc-300">{formatShortDate(billing.next_snapshot_at)}</span>{' '}
+                ({billing.settings.snapshot_lead_days}d prior)
+              </>
+            ) : vendor?.paid_until ? (
+              formatDateTime(vendor.paid_until)
+            ) : (
+              'Sync to fetch renewal date'
+            )}
           </p>
         </div>
 
-        {/* 4. Expiring Soon (next 7 days) */}
+        {/* 4. Renewals & Overdue */}
         <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
-            <span>Expiring ({overview?.expiring_soon_days ?? 7}d)</span>
+            <span>Renewals &amp; Attention</span>
             <AlertTriangle className="h-4 w-4 text-amber-400" />
           </div>
           <div className="mt-2 flex items-baseline gap-2 tabular-nums">
-            <span className="text-2xl font-semibold text-zinc-100">
-              {isLoading ? '—' : overview?.expiring_soon_count ?? 0}
+            <span
+              className={`text-2xl font-semibold ${
+                (billing?.overdue_count ?? 0) > 0 ? 'text-rose-400' : 'text-zinc-100'
+              }`}
+            >
+              {isLoading ? '—' : billing?.overdue_count ?? 0}
             </span>
-            {(overview?.unpaid_count ?? 0) > 0 && (
+            <span className="text-xs text-zinc-400">overdue</span>
+            {(billing?.due_soon_count ?? 0) > 0 && (
               <span className="text-xs font-medium text-amber-300">
-                · {overview?.unpaid_count} unpaid
+                · {billing?.due_soon_count} due ≤7d
               </span>
             )}
           </div>
           <p className="mt-3 text-xs text-zinc-500">
-            {overview?.expired_count ?? 0} expired · {overview?.removed_count ?? 0} removed
+            {overview?.unpaid_count ?? 0} unpaid total · {overview?.removed_count ?? 0} removed
           </p>
         </div>
 
@@ -161,6 +242,130 @@ export function OverviewCards({ overview, isLoading, isSyncing, onSync }: Overvi
               +Keys
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* Row 2: Revenue, TorBox Partner Invoice & Net Profit */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {/* 1. Monthly Recurring Revenue (MRR) */}
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
+            <span>Monthly Recurring (MRR)</span>
+            <DollarSign className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div className="mt-2 text-2xl font-semibold text-zinc-100 tabular-nums">
+            {isLoading || !billing ? '—' : formatCurrency(billing.mrr_cents, currency)}
+          </div>
+          <p className="mt-2 text-xs text-zinc-500 tabular-nums">
+            {billing
+              ? `${billing.paying_customers_count} paying · ${billing.comped_customers_count} comped`
+              : 'Loading billing summary…'}
+          </p>
+        </div>
+
+        {/* 2. Collected This Month & Unpaid */}
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
+            <span>Collected This Month</span>
+            <Wallet className="h-4 w-4 text-sky-400" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+            <span className="text-2xl font-semibold text-zinc-100">
+              {isLoading || !billing
+                ? '—'
+                : formatCurrency(billing.collected_this_month_cents, currency)}
+            </span>
+            {billing && billing.unpaid_overdue_cents > 0 && (
+              <span className="text-xs font-medium text-rose-300">
+                · {formatCurrency(billing.unpaid_overdue_cents, currency)} unpaid
+              </span>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-zinc-500 tabular-nums">
+            {billing
+              ? `All-time logged: ${formatCurrency(billing.collected_total_cents, currency)}`
+              : '—'}
+          </p>
+        </div>
+
+        {/* 3. Est. Next TorBox Invoice (with Volume Discount Tiers) */}
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
+            <span className="flex items-center gap-1.5">
+              <span>Est. Next TorBox Invoice</span>
+              {billing && billing.torbox_invoice.discount_percent > 0 && (
+                <span className="rounded-full border border-violet-500/30 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
+                  -{billing.torbox_invoice.discount_percent}%
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onOpenBillingSettings}
+              title="Configure TorBox Partner tier & default pricing"
+              className="rounded-md p-1 text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="mt-2 flex items-baseline gap-2 tabular-nums">
+            <span className="text-2xl font-semibold text-zinc-100">
+              {isLoading || !billing
+                ? '—'
+                : formatCurrency(billing.torbox_invoice.estimated_invoice_cents, currency)}
+            </span>
+            {billing && (
+              <span className="text-xs text-zinc-400">
+                ({billing.torbox_invoice.billable_seats} ×{' '}
+                {formatCurrency(billing.torbox_invoice.effective_seat_cost_cents, currency)})
+              </span>
+            )}
+          </div>
+          <p className="mt-2 flex items-center gap-1 text-xs text-zinc-500">
+            <Receipt className="h-3 w-3 shrink-0" />
+            {billing ? (
+              billing.torbox_invoice.next_tier_seats_needed !== null ? (
+                <span>
+                  +{billing.torbox_invoice.next_tier_seats_needed} seats for{' '}
+                  {billing.torbox_invoice.next_tier_discount_percent}% tier
+                </span>
+              ) : (
+                <span>Max 30% partner discount active</span>
+              )
+            ) : (
+              <span>—</span>
+            )}
+          </p>
+        </div>
+
+        {/* 4. Estimated Net Profit / mo */}
+        <div className="rounded-2xl border border-zinc-800/90 bg-zinc-900/60 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-zinc-400">
+            <span>Est. Net Profit / mo</span>
+            <TrendingUp
+              className={`h-4 w-4 ${
+                (billing?.net_profit_mrr_cents ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            />
+          </div>
+          <div
+            className={`mt-2 text-2xl font-semibold tabular-nums ${
+              !billing
+                ? 'text-zinc-100'
+                : billing.net_profit_mrr_cents >= 0
+                  ? 'text-emerald-400'
+                  : 'text-rose-400'
+            }`}
+          >
+            {isLoading || !billing
+              ? '—'
+              : `${billing.net_profit_mrr_cents >= 0 ? '+' : ''}${formatCurrency(billing.net_profit_mrr_cents, currency)}`}
+          </div>
+          <p className="mt-2 text-xs text-zinc-500 tabular-nums">
+            {billing
+              ? `Cash net this month: ${billing.net_profit_collected_cents >= 0 ? '+' : ''}${formatCurrency(billing.net_profit_collected_cents, currency)}`
+              : 'MRR minus estimated TorBox invoice'}
+          </p>
         </div>
       </div>
     </section>
