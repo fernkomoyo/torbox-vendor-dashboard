@@ -71,6 +71,51 @@ def test_tv_friendly_password_and_addon_merge() -> None:
     torrentio = next(item for item in merged if item["manifest"]["id"] == "com.stremio.torrentio.addon")
     assert torrentio["transportUrl"] == "https://torrentio.strem.fun/new_key/manifest.json"
 
+    # Verify AIOMetadata placement at top + built-in Cinebye Cinemeta catalog patch
+    cinemeta_with_cats = [
+        {
+            "transportUrl": "https://v3-cinemeta.strem.io/manifest.json",
+            "manifest": {
+                "id": "com.linvo.cinemeta",
+                "name": "Cinemeta",
+                "resources": ["catalog", "meta"],
+                "catalogs": [{"id": "top", "type": "movie"}],
+            },
+        }
+    ]
+    merged_patched = merge_addon_collection(
+        cinemeta_with_cats,
+        [
+            (
+                "https://aiometadata.elfhosted.com/stremio/test/manifest.json",
+                {
+                    "id": "aio-metadata",
+                    "name": "AIOMetadata | ElfHosted",
+                    "resources": ["catalog", "meta", "subtitles"],
+                },
+            ),
+            (
+                "https://torrentio.strem.fun/new_key/manifest.json",
+                {
+                    "id": "com.stremio.torrentio.addon",
+                    "name": "Torrentio",
+                    "resources": ["stream"],
+                },
+            ),
+        ],
+        remove_watchhub=True,
+        patch_cinemeta=True,
+    )
+    assert [item["manifest"]["id"] for item in merged_patched] == [
+        "aio-metadata",
+        "com.linvo.cinemeta",
+        "com.stremio.torrentio.addon",
+    ]
+    patched_cinemeta = merged_patched[1]["manifest"]
+    assert patched_cinemeta["catalogs"] == []
+    assert "catalog" not in patched_cinemeta["resources"]
+    assert "meta" in patched_cinemeta["resources"]
+
 
 @pytest.mark.asyncio
 async def test_phase2_managed_stremio_vault_sync_and_messages(api_client) -> None:

@@ -281,6 +281,30 @@ async def _generate_or_provision_addon_url(
             aiostreams_action="created",
         )
 
+    # Static shared addon URL (AIOMetadata, catalogs, subtitles — no per-customer token needed)
+    if tpl_type == TemplateType.STATIC_URL.value:
+        manifest_url = tpl_url.strip()
+        await record_audit_log(
+            db,
+            action=AuditAction.ADDON_URL_GENERATED,
+            actor=actor,
+            target_customer_id=customer.id,
+            target_email=customer.email,
+            details={
+                "template_id": str(tpl_id) if tpl_id else None,
+                "template_name": tpl_name,
+                "template_type": tpl_type,
+            },
+        )
+        return AddonUrlResponse(
+            customer_id=customer.id,
+            template_id=tpl_id,
+            template_name=tpl_name,
+            template_type=tpl_type,
+            manifest_url=manifest_url,
+            stremio_deep_link=_to_stremio_deep_link(manifest_url),
+        )
+
     # Standard URL template (Torrentio, TorBox Official Addon, etc.)
     manifest_url, stremio_link = render_addon_urls(
         tpl_url,
@@ -1371,6 +1395,7 @@ async def sync_customer_stremio_addons(
             existing_addons,
             new_entries,
             remove_watchhub=payload.remove_watchhub,
+            patch_cinemeta=payload.patch_cinemeta,
         )
         await stremio_client.set_addon_collection(auth_res.auth_key, merged_addons)
     except StremioAPIError as exc:
@@ -1394,6 +1419,7 @@ async def sync_customer_stremio_addons(
             "total_addons_on_account": len(merged_addons),
             "account_registered": account_registered,
             "remove_watchhub": payload.remove_watchhub,
+            "patch_cinemeta": payload.patch_cinemeta,
         },
     )
     await db.commit()

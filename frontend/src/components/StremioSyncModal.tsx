@@ -45,6 +45,7 @@ export function StremioSyncModal({
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [autoRegister, setAutoRegister] = useState(true);
   const [removeWatchhub, setRemoveWatchhub] = useState(true);
+  const [patchCinemeta, setPatchCinemeta] = useState(false);
   const [forceUpdateAio, setForceUpdateAio] = useState(false);
   const [copiedPw, setCopiedPw] = useState(false);
 
@@ -57,12 +58,19 @@ export function StremioSyncModal({
     setForceUpdateAio(false);
     setCopiedPw(false);
 
-    // Pre-select default template + any AIOStreams template (ideal dual-addon stack)
+    // Pre-select shared catalog addons (AIOMetadata), default template, Torrentio, and AIOStreams
     const defaults = new Set<string>();
+    let hasStatic = false;
     const def = templates.find((t) => t.is_default);
     if (def) defaults.add(def.id);
     for (const tpl of templates) {
-      if (tpl.template_type === 'aiostreams_config') {
+      if (tpl.template_type === 'static_url') {
+        defaults.add(tpl.id);
+        hasStatic = true;
+      } else if (
+        tpl.template_type === 'aiostreams_config' ||
+        tpl.name.toLowerCase().includes('torrentio')
+      ) {
         defaults.add(tpl.id);
       }
     }
@@ -70,6 +78,7 @@ export function StremioSyncModal({
       defaults.add(templates[0].id);
     }
     setSelectedIds(Array.from(defaults));
+    setPatchCinemeta(hasStatic);
   }, [customer, templates]);
 
   if (!customer) return null;
@@ -89,6 +98,7 @@ export function StremioSyncModal({
       stremio_password: stremioPassword.trim() || null,
       auto_register_if_missing: autoRegister,
       remove_watchhub: removeWatchhub,
+      patch_cinemeta: patchCinemeta,
       force_update_aiostreams: forceUpdateAio,
     });
   };
@@ -264,6 +274,11 @@ export function StremioSyncModal({
                             AIOStreams v2
                           </span>
                         )}
+                        {tpl.template_type === 'static_url' && (
+                          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                            Shared Catalog / Top
+                          </span>
+                        )}
                         {tpl.is_default && (
                           <span className="rounded-full bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
                             Default
@@ -301,6 +316,18 @@ export function StremioSyncModal({
               <span>
                 Remove default clutter — WatchHub, YouTube &amp; Public Domain Movies (keeps
                 Cinemeta &amp; OpenSubtitles)
+              </span>
+            </label>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={patchCinemeta}
+                onChange={(e) => setPatchCinemeta(e.target.checked)}
+                className="rounded border-zinc-700 bg-zinc-900 text-emerald-500 focus:ring-emerald-500"
+              />
+              <span>
+                Hide duplicate Cinemeta catalogs (built-in Cinebye patch — recommended with
+                AIOMetadata)
               </span>
             </label>
             {customer.has_aiostreams_profile && (

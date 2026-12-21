@@ -85,6 +85,7 @@ class AuditAction(StrEnum):
 class TemplateType(StrEnum):
     URL_TEMPLATE = "url_template"
     AIOSTREAMS_CONFIG = "aiostreams_config"
+    STATIC_URL = "static_url"
 
 
 class VendorSnapshot(Base):

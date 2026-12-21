@@ -2,6 +2,7 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   FileJson,
+  Globe,
   Link2,
   Loader2,
   Pencil,
@@ -104,6 +105,9 @@ export function TemplatesPage() {
     if (type === 'aiostreams_config') {
       setUrlTemplate('https://aiostreamsfortheweebs.midnightignite.me');
       setConfigText('');
+    } else if (type === 'static_url') {
+      setUrlTemplate('https://aiometadata.elfhosted.com/stremio/.../manifest.json');
+      setConfigText('');
     } else {
       setUrlTemplate('https://torrentio.strem.fun/sort=qualitysize|torbox={api_token}/manifest.json');
       setConfigText('');
@@ -204,6 +208,14 @@ export function TemplatesPage() {
           </button>
           <button
             type="button"
+            onClick={() => openNew('static_url')}
+            className="inline-flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-sm font-medium text-emerald-200 transition hover:bg-emerald-500/20"
+          >
+            <Globe className="h-4 w-4" />
+            <span>New Shared Addon</span>
+          </button>
+          <button
+            type="button"
             onClick={() => openNew('url_template')}
             className="inline-flex items-center gap-2 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800"
           >
@@ -225,6 +237,7 @@ export function TemplatesPage() {
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {templatesQuery.data?.map((tpl) => {
             const isAIO = tpl.template_type === 'aiostreams_config';
+            const isStatic = tpl.template_type === 'static_url';
             return (
               <article
                 key={tpl.id}
@@ -239,6 +252,8 @@ export function TemplatesPage() {
                     <div className="flex flex-wrap items-center gap-2">
                       {isAIO ? (
                         <FileJson className="h-4 w-4 text-fuchsia-400" />
+                      ) : isStatic ? (
+                        <Globe className="h-4 w-4 text-emerald-400" />
                       ) : (
                         <Link2 className="h-4 w-4 text-violet-400" />
                       )}
@@ -247,10 +262,12 @@ export function TemplatesPage() {
                         className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
                           isAIO
                             ? 'border-fuchsia-500/30 bg-fuchsia-500/10 text-fuchsia-300'
-                            : 'border-sky-500/30 bg-sky-500/10 text-sky-300'
+                            : isStatic
+                              ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                              : 'border-sky-500/30 bg-sky-500/10 text-sky-300'
                         }`}
                       >
-                        {isAIO ? 'AIOStreams API' : 'URL Template'}
+                        {isAIO ? 'AIOStreams API' : isStatic ? 'Shared Addon' : 'URL Template'}
                       </span>
                       {tpl.is_default && (
                         <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-medium text-violet-200">
@@ -348,28 +365,46 @@ export function TemplatesPage() {
         subtitle={
           templateType === 'aiostreams_config'
             ? 'Upload or paste an exported AIOStreams JSON config. Customer TorBox keys are injected automatically into services[id="torbox"].credentials.apiKey.'
-            : "Use {api_token} where each customer's decrypted TorBox API token should be injected."
+            : templateType === 'static_url'
+              ? 'A shared manifest URL (like AIOMetadata, catalogs, or subtitles) installed identically for every customer without a TorBox token.'
+              : "Use {api_token} where each customer's decrypted TorBox API token should be injected."
         }
         wide={templateType === 'aiostreams_config'}
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Template Type Toggle */}
-          <div className="grid grid-cols-2 gap-2 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
+          <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-zinc-800 bg-zinc-950 p-1">
             <button
               type="button"
               onClick={() => {
                 setTemplateType('aiostreams_config');
-                if (urlTemplate.includes('{api_token}')) {
+                if (urlTemplate.includes('{api_token}') || urlTemplate.endsWith('manifest.json')) {
                   setUrlTemplate('https://aiostreamsfortheweebs.midnightignite.me');
                 }
               }}
-              className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+              className={`rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
                 templateType === 'aiostreams_config'
                   ? 'bg-violet-600 text-white'
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              AIOStreams v2 JSON Config
+              AIOStreams JSON
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTemplateType('static_url');
+                if (!urlTemplate.endsWith('manifest.json') || urlTemplate.includes('{api_token}')) {
+                  setUrlTemplate('https://aiometadata.elfhosted.com/stremio/.../manifest.json');
+                }
+              }}
+              className={`rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
+                templateType === 'static_url'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+            >
+              Shared Addon (AIOMetadata)
             </button>
             <button
               type="button"
@@ -381,13 +416,13 @@ export function TemplatesPage() {
                   );
                 }
               }}
-              className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+              className={`rounded-lg px-2.5 py-2 text-xs font-semibold transition ${
                 templateType === 'url_template'
                   ? 'bg-violet-600 text-white'
                   : 'text-zinc-400 hover:text-zinc-100'
               }`}
             >
-              URL Template (Torrentio / Official)
+              URL Template ({'{api_token}'})
             </button>
           </div>
 
@@ -405,7 +440,9 @@ export function TemplatesPage() {
               placeholder={
                 templateType === 'aiostreams_config'
                   ? 'AIOStreams (MidnightIgnite)'
-                  : 'Torrentio (TorBox)'
+                  : templateType === 'static_url'
+                    ? 'AIOMetadata (Tamtaro Catalogs)'
+                    : 'Torrentio (TorBox)'
               }
               className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 focus:border-violet-500 focus:outline-none"
             />
@@ -415,7 +452,9 @@ export function TemplatesPage() {
             <label htmlFor="tpl-url" className="block text-xs font-medium text-zinc-300">
               {templateType === 'aiostreams_config'
                 ? 'AIOStreams Instance URL *'
-                : 'Manifest URL Template *'}
+                : templateType === 'static_url'
+                  ? 'Shared Manifest URL *'
+                  : 'Manifest URL Template *'}
             </label>
             <input
               id="tpl-url"
@@ -426,13 +465,20 @@ export function TemplatesPage() {
               placeholder={
                 templateType === 'aiostreams_config'
                   ? 'https://aiostreamsfortheweebs.midnightignite.me'
-                  : 'https://torrentio.strem.fun/sort=qualitysize|torbox={api_token}/manifest.json'
+                  : templateType === 'static_url'
+                    ? 'https://aiometadata.elfhosted.com/stremio/<uuid>/manifest.json'
+                    : 'https://torrentio.strem.fun/sort=qualitysize|torbox={api_token}/manifest.json'
               }
               className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-xs text-zinc-100 focus:border-violet-500 focus:outline-none"
             />
             {templateType === 'url_template' && !urlTemplate.includes('{api_token}') && (
               <p className="mt-1 text-xs text-amber-400">
                 URL template must contain the <code>{'{api_token}'}</code> placeholder.
+              </p>
+            )}
+            {templateType === 'static_url' && !urlTemplate.trim().endsWith('manifest.json') && (
+              <p className="mt-1 text-xs text-amber-400">
+                Shared addon URL should end with <code>/manifest.json</code>.
               </p>
             )}
           </div>
@@ -445,6 +491,11 @@ export function TemplatesPage() {
               <p className="mt-1 break-all font-mono text-xs text-violet-300">
                 {previewUrl || '—'}
               </p>
+            </div>
+          ) : templateType === 'static_url' ? (
+            <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 p-3 text-xs text-emerald-200">
+              Installed identically on every customer&rsquo;s Stremio account. Catalog/metadata addons
+              like <strong>AIOMetadata</strong> are automatically placed at the top of the addon list.
             </div>
           ) : (
             <div>
@@ -516,6 +567,7 @@ export function TemplatesPage() {
               disabled={
                 saveMutation.isPending ||
                 (templateType === 'url_template' && !urlTemplate.includes('{api_token}')) ||
+                (templateType === 'static_url' && !urlTemplate.trim().endsWith('manifest.json')) ||
                 (templateType === 'aiostreams_config' && !configText.trim())
               }
               className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-500 disabled:opacity-50"

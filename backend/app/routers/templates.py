@@ -69,6 +69,14 @@ def _validate_template_fields(
             )
         return trimmed, None
 
+    if template_type == TemplateType.STATIC_URL.value:
+        if not trimmed.endswith("manifest.json"):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Static shared addon URL should end with /manifest.json.",
+            )
+        return trimmed, None
+
     if template_type == TemplateType.AIOSTREAMS_CONFIG.value:
         if not isinstance(config_json, dict) or len(config_json) == 0:
             raise HTTPException(

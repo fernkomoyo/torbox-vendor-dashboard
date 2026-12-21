@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS public.addon_templates (
     name VARCHAR(160) NOT NULL UNIQUE,
     description TEXT,
     template_type VARCHAR(32) NOT NULL DEFAULT 'url_template'
-        CHECK (template_type IN ('url_template', 'aiostreams_config')),
+        CHECK (template_type IN ('url_template', 'aiostreams_config', 'static_url')),
     url_template TEXT NOT NULL,
     config_json JSONB,
     is_default BOOLEAN NOT NULL DEFAULT FALSE,

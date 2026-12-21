@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import secrets
 from dataclasses import dataclass
 from typing import Any
@@ -77,16 +78,56 @@ def _is_default_clutter(addon: dict[str, Any]) -> bool:
     return addon_id in DEFAULT_CLUTTER_IDS or addon_name in DEFAULT_CLUTTER_NAMES
 
 
+def _is_cinemeta(addon: dict[str, Any]) -> bool:
+    manifest = addon.get("manifest") if isinstance(addon.get("manifest"), dict) else {}
+    return str(manifest.get("id") or "").strip().lower() == "com.linvo.cinemeta"
+
+
+def _patch_cinemeta_addon(addon: dict[str, Any]) -> dict[str, Any]:
+    """Safely hide Cinemeta's home-screen catalogs & search (Cinebye-style) without deleting Cinemeta."""
+    patched = copy.deepcopy(addon)
+    manifest = patched.get("manifest")
+    if isinstance(manifest, dict):
+        manifest["catalogs"] = []
+        resources = manifest.get("resources")
+        if isinstance(resources, list):
+            cleaned_resources = []
+            for res in resources:
+                if isinstance(res, str) and res == "catalog":
+                    continue
+                if isinstance(res, dict) and res.get("name") == "catalog":
+                    continue
+                cleaned_resources.append(res)
+            manifest["resources"] = cleaned_resources
+    return patched
+
+
+def _is_metadata_or_catalog_addon(manifest: dict[str, Any]) -> bool:
+    """Detect shared catalog/metadata addons (like AIOMetadata) that belong at the top of Stremio."""
+    resources = manifest.get("resources")
+    if not isinstance(resources, list):
+        return False
+    names: set[str] = set()
+    for res in resources:
+        if isinstance(res, str):
+            names.add(res)
+        elif isinstance(res, dict) and isinstance(res.get("name"), str):
+            names.add(res["name"])
+    return ("catalog" in names or "meta" in names) and "stream" not in names
+
+
 def merge_addon_collection(
     existing_addons: list[dict[str, Any]],
     new_entries: list[tuple[str, dict[str, Any]]],
     *,
     remove_watchhub: bool = True,
+    patch_cinemeta: bool = False,
 ) -> list[dict[str, Any]]:
     """Merge new (transportUrl, manifest) entries into an existing Stremio addon collection.
 
-    - Preserves Cinemeta, OpenSubtitles, and other existing user addons.
     - Optionally strips default Stremio clutter (WatchHub, YouTube, Public Domain Movies).
+    - Optionally patches Cinemeta (hides Cinemeta catalogs/search like Cinebye without deleting it).
+    - Places metadata/catalog addons (e.g., AIOMetadata) at the top of the collection.
     - Deduplicates by manifest.id or transportUrl so re-syncing updates in place cleanly.
     """
     incoming_urls = {_normalize_url(url) for url, _ in new_entries}
@@ -96,7 +137,7 @@ def merge_addon_collection(
         if isinstance(manifest, dict) and manifest.get("id")
     }
 
-    merged: list[dict[str, Any]] = []
+    preserved: list[dict[str, Any]] = []
     for addon in existing_addons:
         if not isinstance(addon, dict):
             continue
@@ -107,22 +148,30 @@ def merge_addon_collection(
         existing_id = str(manifest.get("id") or "").strip()
         if existing_url in incoming_urls or (existing_id and existing_id in incoming_ids):
             continue
-        merged.append(addon)
+        if patch_cinemeta and _is_cinemeta(addon):
+            preserved.append(_patch_cinemeta_addon(addon))
+        else:
+            preserved.append(addon)
+
+    top_entries: list[dict[str, Any]] = []
+    bottom_entries: list[dict[str, Any]] = []
 
     for transport_url, manifest in new_entries:
-        merged.append(
-            {
-                "transportUrl": transport_url.strip(),
-                "transportName": "",
-                "manifest": manifest,
-                "flags": {
-                    "official": False,
-                    "protected": False,
-                },
-            }
-        )
+        entry = {
+            "transportUrl": transport_url.strip(),
+            "transportName": "",
+            "manifest": manifest,
+            "flags": {
+                "official": False,
+                "protected": False,
+            },
+        }
+        if _is_metadata_or_catalog_addon(manifest):
+            top_entries.append(entry)
+        else:
+            bottom_entries.append(entry)
 
-    return merged
+    return top_entries + preserved + bottom_entries
 
 
 class StremioClient:

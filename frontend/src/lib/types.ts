@@ -10,7 +10,7 @@ export type PaymentMethod =
   | 'cash'
   | 'other';
 export type TorBoxPlanTier = 'essential' | 'standard' | 'pro' | 'custom';
-export type TemplateType = 'url_template' | 'aiostreams_config';
+export type TemplateType = 'url_template' | 'aiostreams_config' | 'static_url';
 
 export type AuditAction =
   | 'USER_REGISTERED'
@@ -225,6 +225,7 @@ export interface StremioSyncAddonsPayload {
   stremio_password?: string | null;
   auto_register_if_missing?: boolean;
   remove_watchhub?: boolean;
+  patch_cinemeta?: boolean;
   force_update_aiostreams?: boolean;
 }
 

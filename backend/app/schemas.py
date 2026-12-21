@@ -277,6 +277,7 @@ class StremioSyncAddonsRequest(BaseModel):
     stremio_password: str | None = Field(default=None, max_length=255)
     auto_register_if_missing: bool = True
     remove_watchhub: bool = True
+    patch_cinemeta: bool = False
     force_update_aiostreams: bool = False
 
     @field_validator("stremio_email", "stremio_password", mode="before")
@@ -437,6 +438,9 @@ class AddonTemplateCreate(BaseModel):
         elif self.template_type == TemplateType.AIOSTREAMS_CONFIG:
             if not isinstance(self.config_json, dict) or len(self.config_json) == 0:
                 raise ValueError("AIOStreams template requires an exported AIOStreams JSON config object.")
+        elif self.template_type == TemplateType.STATIC_URL:
+            if not trimmed.endswith("manifest.json"):
+                raise ValueError("Static shared addon URL should end with /manifest.json.")
 
         self.url_template = trimmed
         return self
