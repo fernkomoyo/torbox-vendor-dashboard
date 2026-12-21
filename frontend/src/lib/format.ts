@@ -172,3 +172,17 @@ export function fromDateInputValue(value: string): string | null {
   // Store at 23:59:59 UTC on the selected calendar day so it doesn't flip overdue prematurely
   return new Date(`${value.trim()}T23:59:59Z`).toISOString();
 }
+
+export function generateTvFriendlyPassword(): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghjkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const rand = (charset: string) => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return charset[arr[0] % charset.length];
+  };
+  return [0, 1, 2]
+    .map(() => `${rand(upper)}${rand(digits)}${rand(lower)}${rand(digits)}`)
+    .join('-');
+}

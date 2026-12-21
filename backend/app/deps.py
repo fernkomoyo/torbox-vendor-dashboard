@@ -8,6 +8,7 @@ from app.schemas import AdminUser
 from app.services.aiostreams import AIOStreamsClient
 from app.services.auth import AuthenticationError, decode_access_token
 from app.services.crypto import CryptoConfigurationError, TokenCipher
+from app.services.stremio import StremioClient
 from app.services.torbox_vendor import TorBoxVendorClient
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -39,6 +40,10 @@ def get_torbox_client(request: Request) -> TorBoxVendorClient:
 
 def get_aiostreams_client(request: Request) -> AIOStreamsClient:
     return request.app.state.aiostreams_client
+
+
+def get_stremio_client(request: Request) -> StremioClient:
+    return request.app.state.stremio_client
 
 
 def get_token_cipher(settings: Settings = Depends(get_settings)) -> TokenCipher:

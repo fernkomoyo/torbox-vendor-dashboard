@@ -6,10 +6,13 @@ import type {
   BillingSettingsUpdate,
   Customer,
   CustomerStatus,
+  MessageSettingsUpdate,
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
   RecordPaymentPayload,
+  StremioSyncAddonsPayload,
+  StremioSyncAddonsResponse,
 } from '../lib/types';
 import { OverviewCards } from '../components/OverviewCards';
 import { CustomersTable } from '../components/CustomersTable';
@@ -18,6 +21,8 @@ import { CustomerDetailModal } from '../components/CustomerDetailModal';
 import { ConfirmRemoveModal } from '../components/ConfirmRemoveModal';
 import { RecordPaymentModal } from '../components/RecordPaymentModal';
 import { BillingSettingsModal } from '../components/BillingSettingsModal';
+import { StremioSyncModal } from '../components/StremioSyncModal';
+import { MessageTemplatesModal } from '../components/MessageTemplatesModal';
 import { useToast } from '../components/Toast';
 
 export function DashboardPage() {
@@ -30,13 +35,17 @@ export function DashboardPage() {
 
   const [showAddModal, setShowAddModal] = useState(false);
   const [showBillingSettings, setShowBillingSettings] = useState(false);
+  const [showMessageSettings, setShowMessageSettings] = useState(false);
   const [provisionResult, setProvisionResult] = useState<ProvisionCustomerResponse | null>(null);
   const [provisionError, setProvisionError] = useState<string | null>(null);
 
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [recordingPaymentFor, setRecordingPaymentFor] = useState<Customer | null>(null);
+  const [syncingStremioFor, setSyncingStremioFor] = useState<Customer | null>(null);
+  const [stremioSyncResult, setStremioSyncResult] = useState<StremioSyncAddonsResponse | null>(null);
+  const [stremioSyncError, setStremioSyncError] = useState<string | null>(null);
   const [removingCustomer, setRemovingCustomer] = useState<Customer | null>(null);
-  const [copyingCustomerId, setCopyingCustomerId] = useState<string | null>(null);
+  const [copyingMessageId, setCopyingMessageId] = useState<string | null>(null);
 
   const overviewQuery = useQuery({
     queryKey: ['overview'],
@@ -56,6 +65,12 @@ export function DashboardPage() {
   const templatesQuery = useQuery({
     queryKey: ['templates'],
     queryFn: api.listTemplates,
+  });
+
+  const messageSettingsQuery = useQuery({
+    queryKey: ['message-settings'],
+    queryFn: api.getMessageSettings,
+    enabled: showMessageSettings,
   });
 
   const invalidateDashboard = () => {
@@ -114,6 +129,25 @@ export function DashboardPage() {
     },
   });
 
+  const stremioSyncMutation = useMutation({
+    mutationFn: ({ customer, payload }: { customer: Customer; payload: StremioSyncAddonsPayload }) =>
+      api.syncStremioAddons(customer.id, payload),
+    onSuccess: (res) => {
+      setStremioSyncError(null);
+      setStremioSyncResult(res);
+      if (selectedCustomer?.id === res.customer.id) {
+        setSelectedCustomer(res.customer);
+      }
+      invalidateDashboard();
+      notify(res.detail, 'success');
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Stremio addon sync failed';
+      setStremioSyncError(msg);
+      notify(msg, 'error');
+    },
+  });
+
   const billingSettingsMutation = useMutation({
     mutationFn: (payload: BillingSettingsUpdate) => api.updateBillingSettings(payload),
     onSuccess: () => {
@@ -123,6 +157,30 @@ export function DashboardPage() {
     },
     onError: (err) => {
       notify(err instanceof Error ? err.message : 'Failed to save billing settings', 'error');
+    },
+  });
+
+  const messageSettingsMutation = useMutation({
+    mutationFn: (payload: MessageSettingsUpdate) => api.updateMessageSettings(payload),
+    onSuccess: () => {
+      setShowMessageSettings(false);
+      queryClient.invalidateQueries({ queryKey: ['message-settings'] });
+      queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
+      notify('Message templates & payment handles saved', 'success');
+    },
+    onError: (err) => {
+      notify(err instanceof Error ? err.message : 'Failed to save message settings', 'error');
+    },
+  });
+
+  const resetTemplatesMutation = useMutation({
+    mutationFn: api.resetMessageTemplates,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['message-settings'] });
+      notify('Restored default Welcome & Renewal templates', 'info');
+    },
+    onError: (err) => {
+      notify(err instanceof Error ? err.message : 'Could not reset templates', 'error');
     },
   });
 
@@ -153,18 +211,53 @@ export function DashboardPage() {
     },
   });
 
-  const handleCopyAddonUrl = async (customer: Customer) => {
-    setCopyingCustomerId(customer.id);
+  const handleCopyWelcomeMessage = async (customer: Customer) => {
+    const key = `welcome:${customer.id}`;
+    setCopyingMessageId(key);
     try {
-      const res = await api.generateAddonUrl(customer.id);
-      await navigator.clipboard.writeText(res.manifest_url);
-      notify(`Copied ${res.template_name} URL for ${customer.full_name}`, 'success');
+      const res = await api.generateWelcomeMessage(customer.id);
+      await navigator.clipboard.writeText(res.message);
       queryClient.invalidateQueries({ queryKey: ['audit-logs'] });
+      if (!res.has_stremio_password) {
+        notify(
+          `Copied welcome message for ${customer.full_name} (tip: save or sync their Stremio password first)`,
+          'info'
+        );
+      } else {
+        notify(`Copied Welcome Login Message for ${customer.full_name}`, 'success');
+      }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Could not copy addon URL', 'error');
+      notify(err instanceof Error ? err.message : 'Could not copy welcome message', 'error');
     } finally {
-      setCopyingCustomerId(null);
+      setCopyingMessageId(null);
     }
+  };
+
+  const handleCopyRenewalMessage = async (customer: Customer) => {
+    const key = `renewal:${customer.id}`;
+    setCopyingMessageId(key);
+    try {
+      const res = await api.generateRenewalMessage(customer.id);
+      await navigator.clipboard.writeText(res.message);
+      if (res.missing_fields.includes('payment_handle')) {
+        notify(
+          `Copied renewal reminder for ${customer.full_name} (set your Zelle/Venmo handle in Message Templates)`,
+          'info'
+        );
+      } else {
+        notify(`Copied Renewal Reminder for ${customer.full_name}`, 'success');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not copy renewal reminder', 'error');
+    } finally {
+      setCopyingMessageId(null);
+    }
+  };
+
+  const openStremioSync = (customer: Customer) => {
+    setStremioSyncResult(null);
+    setStremioSyncError(null);
+    setSyncingStremioFor(customer);
   };
 
   const currency = overviewQuery.data?.billing?.currency ?? 'USD';
@@ -196,13 +289,16 @@ export function DashboardPage() {
         onStatusFilterChange={setStatusFilter}
         paymentFilter={paymentFilter}
         onPaymentFilterChange={setPaymentFilter}
-        copyingCustomerId={copyingCustomerId}
+        copyingMessageId={copyingMessageId}
         onAddCustomer={() => {
           setProvisionResult(null);
           setProvisionError(null);
           setShowAddModal(true);
         }}
-        onCopyAddonUrl={handleCopyAddonUrl}
+        onOpenMessageSettings={() => setShowMessageSettings(true)}
+        onSyncStremio={openStremioSync}
+        onCopyWelcomeMessage={handleCopyWelcomeMessage}
+        onCopyRenewalMessage={handleCopyRenewalMessage}
         onViewDetails={(c) => setSelectedCustomer(c)}
         onRecordPayment={(c) => setRecordingPaymentFor(c)}
         onRequestRemove={(c) => setRemovingCustomer(c)}
@@ -221,6 +317,8 @@ export function DashboardPage() {
           setProvisionError(null);
         }}
         onSubmit={(payload) => provisionMutation.mutate(payload)}
+        onLaunchStremioSync={openStremioSync}
+        onCopyWelcomeMessage={handleCopyWelcomeMessage}
       />
 
       <CustomerDetailModal
@@ -233,6 +331,24 @@ export function DashboardPage() {
           invalidateDashboard();
         }}
         onRecordPayment={(c) => setRecordingPaymentFor(c)}
+        onSyncStremio={openStremioSync}
+        onCopyWelcomeMessage={handleCopyWelcomeMessage}
+        onCopyRenewalMessage={handleCopyRenewalMessage}
+      />
+
+      <StremioSyncModal
+        customer={syncingStremioFor}
+        templates={templatesQuery.data ?? []}
+        isSubmitting={stremioSyncMutation.isPending}
+        result={stremioSyncResult}
+        errorMessage={stremioSyncError}
+        onClose={() => {
+          setSyncingStremioFor(null);
+          setStremioSyncResult(null);
+          setStremioSyncError(null);
+        }}
+        onSubmit={(customer, payload) => stremioSyncMutation.mutate({ customer, payload })}
+        onCopyWelcomeMessage={handleCopyWelcomeMessage}
       />
 
       <RecordPaymentModal
@@ -250,6 +366,16 @@ export function DashboardPage() {
         isSaving={billingSettingsMutation.isPending}
         onClose={() => setShowBillingSettings(false)}
         onSave={(payload) => billingSettingsMutation.mutate(payload)}
+      />
+
+      <MessageTemplatesModal
+        open={showMessageSettings}
+        settings={messageSettingsQuery.data ?? null}
+        isSaving={messageSettingsMutation.isPending}
+        isResetting={resetTemplatesMutation.isPending}
+        onClose={() => setShowMessageSettings(false)}
+        onSave={(payload) => messageSettingsMutation.mutate(payload)}
+        onResetTemplates={() => resetTemplatesMutation.mutate()}
       />
 
       <ConfirmRemoveModal

@@ -25,7 +25,11 @@ export type AuditAction =
   | 'AIOSTREAMS_DELETED'
   | 'PAYMENT_RECORDED'
   | 'PAYMENT_DELETED'
-  | 'BILLING_SETTINGS_UPDATED';
+  | 'BILLING_SETTINGS_UPDATED'
+  | 'STREMIO_PASSWORD_REVEALED'
+  | 'STREMIO_ACCOUNT_REGISTERED'
+  | 'STREMIO_ADDONS_SYNCED'
+  | 'MESSAGE_SETTINGS_UPDATED';
 
 export interface TokenResponse {
   access_token: string;
@@ -141,6 +145,9 @@ export interface Customer {
   torbox_auth_id: string | null;
   has_api_token: boolean;
   stremio_email: string | null;
+  has_stremio_password: boolean;
+  stremio_addons_synced_at: string | null;
+  stremio_synced_addons: string[];
   stremio_notes: string | null;
   aiostreams_uuid: string | null;
   aiostreams_instance_url: string | null;
@@ -169,6 +176,7 @@ export interface ProvisionCustomerPayload {
   full_name: string;
   email: string;
   stremio_email?: string | null;
+  stremio_password?: string | null;
   stremio_notes?: string | null;
   payment_status: PaymentStatus;
   billing_cycle?: BillingCycle;
@@ -193,6 +201,7 @@ export interface ProvisionCustomerResponse {
 export interface UpdateCustomerPayload {
   full_name?: string;
   stremio_email?: string | null;
+  stremio_password?: string | null;
   stremio_notes?: string | null;
   payment_status?: PaymentStatus;
   billing_cycle?: BillingCycle;
@@ -201,6 +210,63 @@ export interface UpdateCustomerPayload {
   next_payment_due_at?: string | null;
   status?: CustomerStatus;
   notes?: string | null;
+}
+
+export interface RevealStremioPasswordResponse {
+  customer_id: string;
+  stremio_email: string;
+  stremio_password: string;
+  warning: string;
+}
+
+export interface StremioSyncAddonsPayload {
+  template_ids: string[];
+  stremio_email?: string | null;
+  stremio_password?: string | null;
+  auto_register_if_missing?: boolean;
+  remove_watchhub?: boolean;
+  force_update_aiostreams?: boolean;
+}
+
+export interface StremioSyncAddonsResponse {
+  customer: Customer;
+  stremio_email: string;
+  account_registered: boolean;
+  generated_stremio_password: string | null;
+  synced_addons: string[];
+  total_addons_on_account: number;
+  detail: string;
+}
+
+export interface MessageSettings {
+  service_name: string;
+  zelle_handle: string | null;
+  venmo_handle: string | null;
+  cashapp_handle: string | null;
+  paypal_handle: string | null;
+  apple_pay_handle: string | null;
+  welcome_template: string;
+  renewal_template: string;
+  updated_at: string | null;
+}
+
+export interface MessageSettingsUpdate {
+  service_name?: string;
+  zelle_handle?: string | null;
+  venmo_handle?: string | null;
+  cashapp_handle?: string | null;
+  paypal_handle?: string | null;
+  apple_pay_handle?: string | null;
+  welcome_template?: string;
+  renewal_template?: string;
+}
+
+export interface RenderedMessageResponse {
+  customer_id: string;
+  message_type: 'welcome' | 'renewal';
+  message: string;
+  has_stremio_password: boolean;
+  missing_fields: string[];
 }
 
 export interface PaymentRecord {

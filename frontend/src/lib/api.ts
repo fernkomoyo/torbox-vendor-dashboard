@@ -12,6 +12,8 @@ import type {
   CustomerPaymentsResponse,
   CustomerStatus,
   DashboardOverview,
+  MessageSettings,
+  MessageSettingsUpdate,
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
@@ -19,7 +21,11 @@ import type {
   RecordPaymentPayload,
   RecordPaymentResponse,
   RemoveCustomerResponse,
+  RenderedMessageResponse,
+  RevealStremioPasswordResponse,
   RevealTokenResponse,
+  StremioSyncAddonsPayload,
+  StremioSyncAddonsResponse,
   SyncResult,
   TokenResponse,
   UpdateCustomerPayload,
@@ -119,6 +125,18 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Messaging Settings
+  getMessageSettings: () => request<MessageSettings>('/api/messaging/settings'),
+  updateMessageSettings: (payload: MessageSettingsUpdate) =>
+    request<MessageSettings>('/api/messaging/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  resetMessageTemplates: () =>
+    request<MessageSettings>('/api/messaging/settings/reset-templates', {
+      method: 'POST',
+    }),
+
   // Customers
   listCustomers: (params?: {
     search?: string;
@@ -164,6 +182,23 @@ export const api = {
     }),
   revealCustomerToken: (id: string) =>
     request<RevealTokenResponse>(`/api/customers/${id}/reveal-token`, {
+      method: 'POST',
+    }),
+  revealStremioPassword: (id: string) =>
+    request<RevealStremioPasswordResponse>(`/api/customers/${id}/stremio/reveal-password`, {
+      method: 'POST',
+    }),
+  syncStremioAddons: (id: string, payload: StremioSyncAddonsPayload) =>
+    request<StremioSyncAddonsResponse>(`/api/customers/${id}/stremio/sync-addons`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  generateWelcomeMessage: (id: string) =>
+    request<RenderedMessageResponse>(`/api/customers/${id}/messages/welcome`, {
+      method: 'POST',
+    }),
+  generateRenewalMessage: (id: string) =>
+    request<RenderedMessageResponse>(`/api/customers/${id}/messages/renewal`, {
       method: 'POST',
     }),
   removeCustomer: (

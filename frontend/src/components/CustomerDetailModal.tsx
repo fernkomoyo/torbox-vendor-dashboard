@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  BellRing,
   Check,
   Copy,
   DollarSign,
@@ -11,8 +12,11 @@ import {
   Loader2,
   Receipt,
   RefreshCw,
+  Send,
   ShieldAlert,
   Trash2,
+  Tv,
+  Wand2,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import {
@@ -23,6 +27,7 @@ import {
   formatPaymentMethodLabel,
   formatShortDate,
   fromDateInputValue,
+  generateTvFriendlyPassword,
   toDateInputValue,
 } from '../lib/format';
 import type {
@@ -45,6 +50,9 @@ interface CustomerDetailModalProps {
   onClose: () => void;
   onUpdated: (customer: Customer) => void;
   onRecordPayment: (customer: Customer) => void;
+  onSyncStremio: (customer: Customer) => void;
+  onCopyWelcomeMessage: (customer: Customer) => void;
+  onCopyRenewalMessage: (customer: Customer) => void;
 }
 
 export function CustomerDetailModal({
@@ -54,11 +62,15 @@ export function CustomerDetailModal({
   onClose,
   onUpdated,
   onRecordPayment,
+  onSyncStremio,
+  onCopyWelcomeMessage,
+  onCopyRenewalMessage,
 }: CustomerDetailModalProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const [fullName, setFullName] = useState('');
   const [stremioEmail, setStremioEmail] = useState('');
+  const [stremioPasswordInput, setStremioPasswordInput] = useState('');
   const [stremioNotes, setStremioNotes] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('paid');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
@@ -74,6 +86,8 @@ export function CustomerDetailModal({
   const [generatedAddon, setGeneratedAddon] = useState<AddonUrlResponse | null>(null);
   const [revealingToken, setRevealingToken] = useState(false);
   const [revealedToken, setRevealedToken] = useState<string | null>(null);
+  const [revealingStremioPw, setRevealingStremioPw] = useState(false);
+  const [revealedStremioPw, setRevealedStremioPw] = useState<string | null>(null);
   const [refreshingToken, setRefreshingToken] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -87,6 +101,7 @@ export function CustomerDetailModal({
     if (!customer) return;
     setFullName(customer.full_name);
     setStremioEmail(customer.stremio_email ?? '');
+    setStremioPasswordInput('');
     setStremioNotes(customer.stremio_notes ?? '');
     setPaymentStatus(customer.payment_status);
     setBillingCycle(customer.billing_cycle);
@@ -100,6 +115,7 @@ export function CustomerDetailModal({
     setSelectedTemplateId(def?.id ?? '');
     setGeneratedAddon(null);
     setRevealedToken(null);
+    setRevealedStremioPw(null);
     setCopiedKey(null);
   }, [customer, templates]);
 
@@ -129,6 +145,7 @@ export function CustomerDetailModal({
       const payload: UpdateCustomerPayload = {
         full_name: fullName.trim(),
         stremio_email: stremioEmail.trim() || null,
+        ...(stremioPasswordInput.trim() ? { stremio_password: stremioPasswordInput.trim() } : {}),
         stremio_notes: stremioNotes.trim() || null,
         payment_status: paymentStatus,
         billing_cycle: billingCycle,
@@ -138,6 +155,7 @@ export function CustomerDetailModal({
         notes: notes.trim() || null,
       };
       const updated = await api.updateCustomer(customer.id, payload);
+      setStremioPasswordInput('');
       onUpdated(updated);
       notify('Customer details saved', 'success');
     } catch (err) {
@@ -184,6 +202,19 @@ export function CustomerDetailModal({
       notify(err instanceof Error ? err.message : 'Could not generate addon URL', 'error');
     } finally {
       setGeneratingUrl(false);
+    }
+  };
+
+  const handleRevealStremioPassword = async () => {
+    setRevealingStremioPw(true);
+    try {
+      const res = await api.revealStremioPassword(customer.id);
+      setRevealedStremioPw(res.stremio_password);
+      notify('Stremio password reveal logged to audit trail', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to reveal Stremio password', 'error');
+    } finally {
+      setRevealingStremioPw(false);
     }
   };
 
@@ -263,6 +294,107 @@ export function CustomerDetailModal({
           <div>
             <span className="text-zinc-500">TorBox Pool Expires</span>
             <div className="mt-1 text-zinc-200">{formatDateTime(customer.premium_expires_at)}</div>
+          </div>
+        </div>
+
+        {/* Managed Stremio Account & 1-Click Customer Messaging */}
+        <div className="rounded-xl border border-violet-500/25 bg-violet-500/5 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-1.5 text-sm font-semibold text-violet-200">
+                <Tv className="h-4 w-4" />
+                Managed Stremio Account &amp; Customer Messages
+              </h2>
+              <p className="text-xs text-zinc-400">
+                {customer.stremio_synced_addons.length > 0
+                  ? `Synced addons: ${customer.stremio_synced_addons.join(', ')} (${formatShortDate(customer.stremio_addons_synced_at)})`
+                  : 'Push Torrentio + AIOStreams straight into their Stremio account, then copy their login message.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onSyncStremio(customer)}
+                disabled={customer.status === 'removed'}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-violet-500 disabled:opacity-50"
+              >
+                <Tv className="h-3.5 w-3.5" />
+                {customer.stremio_synced_addons.length > 0 ? 'Re-Sync Stremio' : 'Push to Stremio'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onCopyWelcomeMessage(customer)}
+                disabled={customer.status === 'removed'}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/15 px-2.5 py-1.5 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25 disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Copy Welcome
+              </button>
+              {!isComped && customer.status !== 'removed' && (
+                <button
+                  type="button"
+                  onClick={() => onCopyRenewalMessage(customer)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  <BellRing className="h-3.5 w-3.5" />
+                  Copy Reminder
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950/80 px-3 py-2 text-xs">
+            <div className="min-w-0">
+              <span className="text-zinc-500">Stremio Login: </span>
+              <code className="font-mono text-zinc-200">
+                {customer.stremio_email || customer.email}
+              </code>
+              {customer.has_stremio_password ? (
+                <span className="ml-2 text-emerald-400">· Password vaulted</span>
+              ) : (
+                <span className="ml-2 text-zinc-500">· No password saved yet</span>
+              )}
+            </div>
+            {customer.has_stremio_password && (
+              <div className="flex items-center gap-2">
+                {revealedStremioPw ? (
+                  <>
+                    <code className="rounded bg-zinc-900 px-2 py-0.5 font-mono text-amber-200 select-all">
+                      {revealedStremioPw}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => copyText('stremio-pw', revealedStremioPw)}
+                      className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] text-zinc-200 hover:bg-zinc-800"
+                    >
+                      {copiedKey === 'stremio-pw' ? 'Copied' : 'Copy'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRevealedStremioPw(null)}
+                      className="rounded border border-zinc-700 bg-zinc-900 p-1 text-zinc-300 hover:bg-zinc-800"
+                      title="Hide password"
+                    >
+                      <EyeOff className="h-3 w-3" />
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleRevealStremioPassword}
+                    disabled={revealingStremioPw}
+                    className="inline-flex items-center gap-1 rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-zinc-800"
+                  >
+                    {revealingStremioPw ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Eye className="h-3 w-3" />
+                    )}
+                    Reveal Password
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -628,7 +760,7 @@ export function CustomerDetailModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor="edit-stremio-email" className="block text-xs font-medium text-zinc-300">
                 Stremio Email
@@ -640,6 +772,29 @@ export function CustomerDetailModal({
                 onChange={(e) => setStremioEmail(e.target.value)}
                 placeholder="Same as TorBox email if blank"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="edit-stremio-pw" className="block text-xs font-medium text-zinc-300">
+                  Update Stremio Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setStremioPasswordInput(generateTvFriendlyPassword())}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:text-violet-300"
+                >
+                  <Wand2 className="h-3 w-3" />
+                  Generate
+                </button>
+              </div>
+              <input
+                id="edit-stremio-pw"
+                type="text"
+                value={stremioPasswordInput}
+                onChange={(e) => setStremioPasswordInput(e.target.value)}
+                placeholder={customer.has_stremio_password ? 'Leave blank to keep saved' : 'Set Stremio password'}
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:font-sans placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
               />
             </div>
             <div>

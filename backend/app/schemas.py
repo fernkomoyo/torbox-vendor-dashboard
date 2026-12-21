@@ -161,6 +161,9 @@ class CustomerOut(UTCBaseModel):
     torbox_auth_id: str | None = None
     has_api_token: bool = False
     stremio_email: str | None = None
+    has_stremio_password: bool = False
+    stremio_addons_synced_at: datetime | None = None
+    stremio_synced_addons: list[str] = Field(default_factory=list)
     stremio_notes: str | None = None
     aiostreams_uuid: str | None = None
     aiostreams_instance_url: str | None = None
@@ -189,6 +192,7 @@ class CustomerProvisionRequest(BaseModel):
     full_name: str = Field(min_length=1, max_length=255)
     email: EmailStr
     stremio_email: EmailStr | None = None
+    stremio_password: str | None = Field(default=None, max_length=255)
     stremio_notes: str | None = Field(default=None, max_length=2000)
     payment_status: PaymentStatus = PaymentStatus.PAID
     billing_cycle: BillingCycle = BillingCycle.MONTHLY
@@ -199,7 +203,7 @@ class CustomerProvisionRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     template_id: uuid.UUID | None = None
 
-    @field_validator("stremio_email", "payment_method", mode="before")
+    @field_validator("stremio_email", "stremio_password", "payment_method", mode="before")
     @classmethod
     def empty_string_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
@@ -220,6 +224,7 @@ class CustomerProvisionResponse(BaseModel):
 class CustomerUpdateRequest(BaseModel):
     full_name: str | None = Field(default=None, min_length=1, max_length=255)
     stremio_email: EmailStr | None = None
+    stremio_password: str | None = Field(default=None, max_length=255)
     stremio_notes: str | None = Field(default=None, max_length=2000)
     payment_status: PaymentStatus | None = None
     billing_cycle: BillingCycle | None = None
@@ -229,12 +234,100 @@ class CustomerUpdateRequest(BaseModel):
     status: CustomerStatus | None = None
     notes: str | None = Field(default=None, max_length=2000)
 
-    @field_validator("stremio_email", "payment_method", mode="before")
+    @field_validator("stremio_email", "stremio_password", "payment_method", mode="before")
     @classmethod
     def empty_string_to_none(cls, value: object) -> object:
         if isinstance(value, str) and not value.strip():
             return None
         return value
+
+
+# --- Managed Stremio & Messaging Schemas ---
+
+
+class RevealStremioPasswordResponse(BaseModel):
+    customer_id: uuid.UUID
+    stremio_email: str
+    stremio_password: str
+    warning: str = "Stremio password reveal logged to audit trail."
+
+
+class StremioRegisterRequest(BaseModel):
+    stremio_email: EmailStr | None = None
+    stremio_password: str | None = Field(default=None, min_length=6, max_length=255)
+
+    @field_validator("stremio_email", "stremio_password", mode="before")
+    @classmethod
+    def empty_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class StremioRegisterResponse(BaseModel):
+    customer: CustomerOut
+    stremio_email: str
+    stremio_password: str
+    detail: str
+
+
+class StremioSyncAddonsRequest(BaseModel):
+    template_ids: list[uuid.UUID] = Field(min_length=1)
+    stremio_email: EmailStr | None = None
+    stremio_password: str | None = Field(default=None, max_length=255)
+    auto_register_if_missing: bool = True
+    remove_watchhub: bool = True
+    force_update_aiostreams: bool = False
+
+    @field_validator("stremio_email", "stremio_password", mode="before")
+    @classmethod
+    def empty_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class StremioSyncAddonsResponse(BaseModel):
+    customer: CustomerOut
+    stremio_email: str
+    account_registered: bool = False
+    generated_stremio_password: str | None = None
+    synced_addons: list[str]
+    total_addons_on_account: int
+    detail: str
+
+
+class MessageSettingsOut(UTCBaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    service_name: str
+    zelle_handle: str | None = None
+    venmo_handle: str | None = None
+    cashapp_handle: str | None = None
+    paypal_handle: str | None = None
+    apple_pay_handle: str | None = None
+    welcome_template: str
+    renewal_template: str
+    updated_at: datetime | None = None
+
+
+class MessageSettingsUpdate(BaseModel):
+    service_name: str | None = Field(default=None, min_length=1, max_length=128)
+    zelle_handle: str | None = Field(default=None, max_length=255)
+    venmo_handle: str | None = Field(default=None, max_length=255)
+    cashapp_handle: str | None = Field(default=None, max_length=255)
+    paypal_handle: str | None = Field(default=None, max_length=255)
+    apple_pay_handle: str | None = Field(default=None, max_length=255)
+    welcome_template: str | None = Field(default=None, min_length=1, max_length=4000)
+    renewal_template: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+class RenderedMessageResponse(BaseModel):
+    customer_id: uuid.UUID
+    message_type: str
+    message: str
+    has_stremio_password: bool = False
+    missing_fields: list[str] = Field(default_factory=list)
 
 
 # --- Payment Ledger Schemas ---

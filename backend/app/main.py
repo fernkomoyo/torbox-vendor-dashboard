@@ -8,9 +8,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import AsyncSessionLocal, Base, engine
-from app.routers import audit_logs, auth, billing, customers, dashboard, templates
+from app.routers import audit_logs, auth, billing, customers, dashboard, messaging, templates
 from app.services.aiostreams import AIOStreamsClient
 from app.services.rate_limiter import TorBoxRateLimiter
+from app.services.stremio import StremioClient
 from app.services.sync_service import ensure_default_templates
 from app.services.torbox_vendor import TorBoxVendorClient
 
@@ -38,8 +39,10 @@ async def lifespan(app: FastAPI):
     )
     torbox_client = TorBoxVendorClient(settings=settings, rate_limiter=rate_limiter)
     aiostreams_client = AIOStreamsClient()
+    stremio_client = StremioClient()
     app.state.torbox_client = torbox_client
     app.state.aiostreams_client = aiostreams_client
+    app.state.stremio_client = stremio_client
 
     logger.info(
         "Started %s (env=%s, mock_mode=%s)",
@@ -52,6 +55,7 @@ async def lifespan(app: FastAPI):
     finally:
         await torbox_client.aclose()
         await aiostreams_client.aclose()
+        await stremio_client.aclose()
         await engine.dispose()
 
 
@@ -74,6 +78,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(dashboard.router)
     app.include_router(billing.router)
+    app.include_router(messaging.router)
     app.include_router(customers.router)
     app.include_router(templates.router)
     app.include_router(audit_logs.router)

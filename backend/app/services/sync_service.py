@@ -73,6 +73,9 @@ def serialize_customer(
         torbox_auth_id=customer.torbox_auth_id,
         has_api_token=bool(customer.encrypted_torbox_api_token),
         stremio_email=customer.stremio_email,
+        has_stremio_password=bool(customer.encrypted_stremio_password),
+        stremio_addons_synced_at=customer.stremio_addons_synced_at,
+        stremio_synced_addons=list(customer.stremio_synced_addons or []),
         stremio_notes=customer.stremio_notes,
         aiostreams_uuid=customer.aiostreams_uuid,
         aiostreams_instance_url=customer.aiostreams_instance_url,
@@ -105,7 +108,15 @@ async def record_audit_log(
     # Defense-in-depth: strip any accidental secret keys before saving audit details
     safe_details: dict[str, Any] | None = None
     if details:
-        forbidden = {"api_token", "token", "password", "generated_password", "vendor_token"}
+        forbidden = {
+            "api_token",
+            "token",
+            "password",
+            "generated_password",
+            "stremio_password",
+            "auth_key",
+            "vendor_token",
+        }
         safe_details = {k: v for k, v in details.items() if k.lower() not in forbidden}
 
     entry = AuditLog(

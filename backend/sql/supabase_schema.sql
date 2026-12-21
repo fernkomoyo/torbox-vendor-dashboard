@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS public.customers (
     torbox_auth_id VARCHAR(255) UNIQUE,
     encrypted_torbox_api_token TEXT,
     stremio_email VARCHAR(255),
+    encrypted_stremio_password TEXT,
+    stremio_addons_synced_at TIMESTAMPTZ,
+    stremio_synced_addons JSONB,
     stremio_notes TEXT,
     aiostreams_uuid VARCHAR(128),
     aiostreams_instance_url VARCHAR(512),
@@ -89,6 +92,21 @@ CREATE TABLE IF NOT EXISTS public.billing_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- 2d. Customizable welcome/renewal message templates & payment handles
+CREATE TABLE IF NOT EXISTS public.message_settings (
+    id SERIAL PRIMARY KEY,
+    service_name VARCHAR(128) NOT NULL DEFAULT 'Stremio',
+    zelle_handle VARCHAR(255),
+    venmo_handle VARCHAR(255),
+    cashapp_handle VARCHAR(255),
+    paypal_handle VARCHAR(255),
+    apple_pay_handle VARCHAR(255),
+    welcome_template TEXT NOT NULL,
+    renewal_template TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- 3. Configurable Stremio addon templates (URL templates or AIOStreams v2 JSON configs)
 CREATE TABLE IF NOT EXISTS public.addon_templates (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -120,7 +138,11 @@ CREATE TABLE IF NOT EXISTS public.audit_logs (
             'AIOSTREAMS_DELETED',
             'PAYMENT_RECORDED',
             'PAYMENT_DELETED',
-            'BILLING_SETTINGS_UPDATED'
+            'BILLING_SETTINGS_UPDATED',
+            'STREMIO_PASSWORD_REVEALED',
+            'STREMIO_ACCOUNT_REGISTERED',
+            'STREMIO_ADDONS_SYNCED',
+            'MESSAGE_SETTINGS_UPDATED'
         )),
     actor VARCHAR(255) NOT NULL,
     target_customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
@@ -161,10 +183,16 @@ CREATE TRIGGER trg_billing_settings_updated_at
     BEFORE UPDATE ON public.billing_settings
     FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
 
+DROP TRIGGER IF EXISTS trg_message_settings_updated_at ON public.message_settings;
+CREATE TRIGGER trg_message_settings_updated_at
+    BEFORE UPDATE ON public.message_settings
+    FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
 -- Enable RLS on Supabase tables (backend connects via Postgres/service role; blocks direct anon access)
 ALTER TABLE public.vendor_snapshot ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.billing_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.message_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.addon_templates ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;

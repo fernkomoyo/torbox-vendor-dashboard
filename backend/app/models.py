@@ -76,6 +76,10 @@ class AuditAction(StrEnum):
     PAYMENT_RECORDED = "PAYMENT_RECORDED"
     PAYMENT_DELETED = "PAYMENT_DELETED"
     BILLING_SETTINGS_UPDATED = "BILLING_SETTINGS_UPDATED"
+    STREMIO_PASSWORD_REVEALED = "STREMIO_PASSWORD_REVEALED"
+    STREMIO_ACCOUNT_REGISTERED = "STREMIO_ACCOUNT_REGISTERED"
+    STREMIO_ADDONS_SYNCED = "STREMIO_ADDONS_SYNCED"
+    MESSAGE_SETTINGS_UPDATED = "MESSAGE_SETTINGS_UPDATED"
 
 
 class TemplateType(StrEnum):
@@ -130,6 +134,12 @@ class Customer(Base):
     # Fernet-encrypted TorBox user api_token. Never serialized directly to frontend.
     encrypted_torbox_api_token: Mapped[str | None] = mapped_column(Text, nullable=True)
     stremio_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Fernet-encrypted Stremio password for white-glove managed accounts. Never serialized in lists.
+    encrypted_stremio_password: Mapped[str | None] = mapped_column(Text, nullable=True)
+    stremio_addons_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    stremio_synced_addons: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     stremio_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     # AIOStreams v2 per-customer server profile (UUID + Fernet-encrypted config password)
     aiostreams_uuid: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -217,6 +227,28 @@ class BillingSettings(Base):
     currency: Mapped[str] = mapped_column(String(8), default="USD", nullable=False)
     snapshot_lead_days: Mapped[int] = mapped_column(Integer, default=7, nullable=False)
     grace_period_days: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
+class MessageSettings(Base):
+    """Singleton table storing customizable welcome/renewal templates and payment handles."""
+
+    __tablename__ = "message_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    service_name: Mapped[str] = mapped_column(String(128), default="Stremio", nullable=False)
+    zelle_handle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    venmo_handle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    cashapp_handle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    paypal_handle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    apple_pay_handle: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    welcome_template: Mapped[str] = mapped_column(Text, nullable=False)
+    renewal_template: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False
     )

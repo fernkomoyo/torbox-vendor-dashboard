@@ -5,17 +5,22 @@ import {
   ExternalLink,
   KeyRound,
   Loader2,
+  Send,
   ShieldAlert,
   Sparkles,
+  Tv,
+  Wand2,
 } from 'lucide-react';
 import type {
   AddonTemplate,
   BillingCycle,
+  Customer,
   PaymentMethod,
   PaymentStatus,
   ProvisionCustomerPayload,
   ProvisionCustomerResponse,
 } from '../lib/types';
+import { generateTvFriendlyPassword } from '../lib/format';
 import { ModalDialog } from './ModalDialog';
 
 interface AddCustomerModalProps {
@@ -27,6 +32,8 @@ interface AddCustomerModalProps {
   errorMessage: string | null;
   onClose: () => void;
   onSubmit: (payload: ProvisionCustomerPayload) => void;
+  onLaunchStremioSync?: (customer: Customer) => void;
+  onCopyWelcomeMessage?: (customer: Customer) => void;
 }
 
 export function AddCustomerModal({
@@ -38,12 +45,15 @@ export function AddCustomerModal({
   errorMessage,
   onClose,
   onSubmit,
+  onLaunchStremioSync,
+  onCopyWelcomeMessage,
 }: AddCustomerModalProps) {
   const defaultTemplate = templates.find((t) => t.is_default) ?? templates[0];
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [stremioEmail, setStremioEmail] = useState('');
+  const [stremioPassword, setStremioPassword] = useState('');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('paid');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>('monthly');
   const [priceDollars, setPriceDollars] = useState((defaultPriceCents / 100).toFixed(2));
@@ -63,6 +73,7 @@ export function AddCustomerModal({
     setFullName('');
     setEmail('');
     setStremioEmail('');
+    setStremioPassword('');
     setPaymentStatus('paid');
     setBillingCycle('monthly');
     setPriceDollars((defaultPriceCents / 100).toFixed(2));
@@ -107,6 +118,7 @@ export function AddCustomerModal({
       full_name: fullName.trim(),
       email: email.trim(),
       stremio_email: stremioEmail.trim() || null,
+      stremio_password: stremioPassword.trim() || null,
       payment_status: paymentStatus,
       billing_cycle: billingCycle,
       price_cents: parsedPriceCents,
@@ -217,18 +229,44 @@ export function AddCustomerModal({
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
             <p className="flex items-center gap-1.5 text-xs text-zinc-500">
               <ShieldAlert className="h-3.5 w-3.5 text-zinc-400" />
               API token is stored encrypted with Fernet AES.
             </p>
-            <button
-              type="button"
-              onClick={resetAndClose}
-              className="rounded-xl bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-white"
-            >
-              Done
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onLaunchStremioSync && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cust = result.customer;
+                    resetAndClose();
+                    onLaunchStremioSync(cust);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-violet-500"
+                >
+                  <Tv className="h-3.5 w-3.5" />
+                  Setup Stremio &amp; Push Addons
+                </button>
+              )}
+              {onCopyWelcomeMessage && result.customer.has_stremio_password && (
+                <button
+                  type="button"
+                  onClick={() => onCopyWelcomeMessage(result.customer)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-violet-500/40 bg-violet-500/15 px-3 py-2 text-xs font-semibold text-violet-200 transition hover:bg-violet-500/25"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  Copy Welcome
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={resetAndClose}
+                className="rounded-xl bg-zinc-100 px-4 py-2 text-sm font-semibold text-zinc-950 transition hover:bg-white"
+              >
+                Done
+              </button>
+            </div>
           </div>
         </div>
       ) : (
@@ -272,7 +310,7 @@ export function AddCustomerModal({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label htmlFor="prov-stremio" className="block text-xs font-medium text-zinc-300">
                 Stremio Email <span className="text-zinc-500">(optional)</span>
@@ -282,8 +320,32 @@ export function AddCustomerModal({
                 type="email"
                 value={stremioEmail}
                 onChange={(e) => setStremioEmail(e.target.value)}
-                placeholder="Same as TorBox email if blank"
+                placeholder="Same as TorBox email"
                 className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label htmlFor="prov-stremio-pw" className="block text-xs font-medium text-zinc-300">
+                  Stremio Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setStremioPassword(generateTvFriendlyPassword())}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-400 hover:text-violet-300"
+                >
+                  <Wand2 className="h-3 w-3" />
+                  Generate
+                </button>
+              </div>
+              <input
+                id="prov-stremio-pw"
+                type="text"
+                value={stremioPassword}
+                onChange={(e) => setStremioPassword(e.target.value)}
+                placeholder="Encrypted in vault"
+                className="mt-1.5 w-full rounded-xl border border-zinc-800 bg-zinc-950 px-3 py-2 font-mono text-sm text-zinc-100 placeholder:font-sans placeholder:text-zinc-600 focus:border-violet-500 focus:outline-none"
               />
             </div>
 

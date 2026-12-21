@@ -14,6 +14,7 @@ from app.database import Base, get_db
 from app.main import create_app
 from app.services.aiostreams import AIOStreamsClient
 from app.services.rate_limiter import TorBoxRateLimiter
+from app.services.stremio import StremioAPIError, StremioAuthResult, StremioClient
 from app.services.sync_service import ensure_default_templates
 from app.services.torbox_vendor import (
     TorBoxCustomerRecord,
@@ -108,6 +109,53 @@ class FakeTorBoxVendorClient(TorBoxVendorClient):
         return {"removed": True, "auth_id": auth_id}
 
 
+class FakeStremioClient(StremioClient):
+    """Deterministic in-memory Stremio API client for integration tests."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.users: dict[str, dict] = {}
+        self.collections: dict[str, list[dict]] = {}
+
+    async def register(self, email: str, password: str) -> StremioAuthResult:
+        key = email.strip().lower()
+        if key in self.users:
+            raise StremioAPIError("User already exists", already_exists=True)
+        auth_key = f"stremio_auth_{len(self.users) + 1}"
+        self.users[key] = {"email": key, "password": password, "auth_key": auth_key}
+        self.collections[auth_key] = [
+            {
+                "transportUrl": "https://v3-cinemeta.strem.io/manifest.json",
+                "manifest": {"id": "com.linvo.cinemeta", "name": "Cinemeta"},
+                "flags": {"official": True, "protected": True},
+            },
+            {
+                "transportUrl": "https://watchhub.strem.io/manifest.json",
+                "manifest": {"id": "com.linvo.stremio.watchhub", "name": "WatchHub"},
+                "flags": {"official": True},
+            },
+        ]
+        return StremioAuthResult(auth_key=auth_key, email=key, user_id=f"u_{len(self.users)}")
+
+    async def login(self, email: str, password: str) -> StremioAuthResult:
+        key = email.strip().lower()
+        user = self.users.get(key)
+        if not user or user["password"] != password:
+            raise StremioAPIError("User not found or wrong password", invalid_credentials=True)
+        return StremioAuthResult(auth_key=user["auth_key"], email=key, user_id="u_existing")
+
+    async def get_addon_collection(self, auth_key: str) -> list[dict]:
+        return list(self.collections.get(auth_key, []))
+
+    async def set_addon_collection(self, auth_key: str, addons: list[dict]) -> None:
+        self.collections[auth_key] = list(addons)
+
+    async def fetch_manifest(self, manifest_url: str) -> dict:
+        if "torrentio" in manifest_url.lower():
+            return {"id": "com.stremio.torrentio.addon", "name": "Torrentio", "version": "0.0.15"}
+        return {"id": "com.torbox.official", "name": "TorBox Official", "version": "1.0.0"}
+
+
 @pytest.fixture
 def test_settings() -> Settings:
     return Settings(
@@ -138,8 +186,10 @@ async def api_client(test_settings: Settings) -> AsyncIterator[tuple[AsyncClient
     app = create_app()
     fake_torbox = FakeTorBoxVendorClient(test_settings)
     aio_client = AIOStreamsClient()
+    fake_stremio = FakeStremioClient()
     app.state.torbox_client = fake_torbox
     app.state.aiostreams_client = aio_client
+    app.state.stremio_client = fake_stremio
 
     async def override_get_db() -> AsyncIterator[AsyncSession]:
         async with session_factory() as session:
@@ -154,4 +204,5 @@ async def api_client(test_settings: Settings) -> AsyncIterator[tuple[AsyncClient
 
     await fake_torbox.aclose()
     await aio_client.aclose()
+    await fake_stremio.aclose()
     await engine.dispose()

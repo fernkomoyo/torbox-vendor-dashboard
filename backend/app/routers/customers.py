@@ -11,6 +11,7 @@ from app.database import get_db
 from app.deps import (
     get_aiostreams_client,
     get_current_admin,
+    get_stremio_client,
     get_token_cipher,
     get_torbox_client,
 )
@@ -42,7 +43,13 @@ from app.schemas import (
     PaymentCreateRequest,
     PaymentOut,
     PaymentRecordResponse,
+    RenderedMessageResponse,
+    RevealStremioPasswordResponse,
     RevealTokenResponse,
+    StremioRegisterRequest,
+    StremioRegisterResponse,
+    StremioSyncAddonsRequest,
+    StremioSyncAddonsResponse,
 )
 from app.services.addon_url import render_addon_urls
 from app.services.aiostreams import (
@@ -58,7 +65,18 @@ from app.services.billing import (
     get_or_create_billing_settings,
 )
 from app.services.crypto import TokenCipher, TokenDecryptionError
+from app.services.messaging import (
+    build_customer_message_context,
+    get_or_create_message_settings,
+    render_template_safe,
+)
 from app.services.rate_limiter import HourlyRateLimitExceeded
+from app.services.stremio import (
+    StremioAPIError,
+    StremioClient,
+    generate_tv_friendly_password,
+    merge_addon_collection,
+)
 from app.services.sync_service import (
     derive_customer_status,
     record_audit_log,
@@ -460,12 +478,18 @@ async def provision_customer(
     ):
         next_due = advance_due_date(None, cycle_to_months(billing_cycle_val), paid_at=now_utc)
 
+    encrypted_stremio_pw = (
+        cipher.encrypt(payload.stremio_password) if payload.stremio_password else None
+    )
+
     if existing is not None:
         customer = existing
         customer.full_name = payload.full_name.strip()
         customer.torbox_auth_id = auth_id
         customer.encrypted_torbox_api_token = encrypted_token
         customer.stremio_email = str(payload.stremio_email).lower() if payload.stremio_email else None
+        if encrypted_stremio_pw is not None:
+            customer.encrypted_stremio_password = encrypted_stremio_pw
         customer.stremio_notes = payload.stremio_notes
         customer.plan_name = plan_name
         customer.status = derived_status
@@ -483,6 +507,7 @@ async def provision_customer(
             torbox_auth_id=auth_id,
             encrypted_torbox_api_token=encrypted_token,
             stremio_email=str(payload.stremio_email).lower() if payload.stremio_email else None,
+            encrypted_stremio_password=encrypted_stremio_pw,
             stremio_notes=payload.stremio_notes,
             plan_name=plan_name,
             status=derived_status,
@@ -618,6 +643,7 @@ async def update_customer(
     payload: CustomerUpdateRequest,
     db: AsyncSession = Depends(get_db),
     admin: AdminUser = Depends(get_current_admin),
+    cipher: TokenCipher = Depends(get_token_cipher),
     settings: Settings = Depends(get_settings),
 ) -> CustomerOut:
     customer = await _get_customer_or_404(db, customer_id)
@@ -630,6 +656,9 @@ async def update_customer(
     if "stremio_email" in payload.model_fields_set:
         customer.stremio_email = str(payload.stremio_email).lower() if payload.stremio_email else None
         changes["stremio_email"] = customer.stremio_email
+    if "stremio_password" in payload.model_fields_set and payload.stremio_password is not None:
+        customer.encrypted_stremio_password = cipher.encrypt(payload.stremio_password)
+        changes["stremio_password_updated"] = True
     if "stremio_notes" in payload.model_fields_set:
         customer.stremio_notes = payload.stremio_notes
         changes["stremio_notes"] = "updated"
@@ -1061,6 +1090,419 @@ async def reveal_customer_token(
         customer_id=customer.id,
         torbox_auth_id=customer.torbox_auth_id,
         api_token=api_token,
+    )
+
+
+# --- Managed Stremio Credentials Vault, Direct API Addon Sync & Customer Messaging ---
+
+
+@router.post(
+    "/{customer_id}/stremio/reveal-password",
+    response_model=RevealStremioPasswordResponse,
+)
+async def reveal_stremio_password(
+    customer_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    cipher: TokenCipher = Depends(get_token_cipher),
+) -> RevealStremioPasswordResponse:
+    customer = await _get_customer_or_404(db, customer_id)
+    if not customer.encrypted_stremio_password:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No Stremio password is saved for this customer yet.",
+        )
+
+    try:
+        stremio_pw = cipher.decrypt(customer.encrypted_stremio_password)
+    except TokenDecryptionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(exc),
+        ) from exc
+
+    await record_audit_log(
+        db,
+        action=AuditAction.STREMIO_PASSWORD_REVEALED,
+        actor=admin.email,
+        target_customer_id=customer.id,
+        target_email=customer.email,
+        details={"source": "direct_reveal"},
+    )
+    await db.commit()
+
+    return RevealStremioPasswordResponse(
+        customer_id=customer.id,
+        stremio_email=customer.stremio_email or customer.email,
+        stremio_password=stremio_pw,
+    )
+
+
+@router.post(
+    "/{customer_id}/stremio/register",
+    response_model=StremioRegisterResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def register_customer_stremio_account(
+    customer_id: uuid.UUID,
+    payload: StremioRegisterRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    stremio_client: StremioClient = Depends(get_stremio_client),
+    cipher: TokenCipher = Depends(get_token_cipher),
+    settings: Settings = Depends(get_settings),
+) -> StremioRegisterResponse:
+    """Register a brand-new Stremio account via api.strem.io and vault the encrypted password."""
+    customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
+    req = payload or StremioRegisterRequest()
+
+    target_email = (str(req.stremio_email) if req.stremio_email else (customer.stremio_email or customer.email)).strip().lower()
+    target_password = req.stremio_password or generate_tv_friendly_password()
+
+    try:
+        await stremio_client.register(target_email, target_password)
+    except StremioAPIError as exc:
+        code = status.HTTP_409_CONFLICT if exc.already_exists else status.HTTP_502_BAD_GATEWAY
+        raise HTTPException(status_code=code, detail=str(exc)) from exc
+
+    customer.stremio_email = target_email
+    customer.encrypted_stremio_password = cipher.encrypt(target_password)
+
+    await record_audit_log(
+        db,
+        action=AuditAction.STREMIO_ACCOUNT_REGISTERED,
+        actor=admin.email,
+        target_customer_id=customer.id,
+        target_email=customer.email,
+        details={"stremio_email": target_email},
+    )
+    await db.commit()
+    await db.refresh(customer)
+
+    eff_status = derive_customer_status(
+        customer.premium_expires_at,
+        expiring_soon_days=settings.expiring_soon_days,
+        current_status=customer.status,
+    )
+    return StremioRegisterResponse(
+        customer=serialize_customer(
+            customer,
+            default_price_cents=billing_settings.default_customer_price_cents,
+            grace_period_days=billing_settings.grace_period_days,
+            effective_status=eff_status,
+        ),
+        stremio_email=target_email,
+        stremio_password=target_password,
+        detail=f"Registered Stremio account for {target_email} and saved encrypted password.",
+    )
+
+
+@router.post(
+    "/{customer_id}/stremio/sync-addons",
+    response_model=StremioSyncAddonsResponse,
+)
+async def sync_customer_stremio_addons(
+    customer_id: uuid.UUID,
+    payload: StremioSyncAddonsRequest,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    torbox_client: TorBoxVendorClient = Depends(get_torbox_client),
+    aiostreams_client: AIOStreamsClient = Depends(get_aiostreams_client),
+    stremio_client: StremioClient = Depends(get_stremio_client),
+    cipher: TokenCipher = Depends(get_token_cipher),
+    settings: Settings = Depends(get_settings),
+) -> StremioSyncAddonsResponse:
+    """
+    White-glove Stremio provisioning:
+      1. Resolves customer's TorBox API token & builds/provisions each selected addon template.
+      2. Logs into (or optionally registers) the customer's Stremio account via api.strem.io.
+      3. Fetches each addon's manifest.json, merges into their Stremio cloud collection
+         (keeping Cinemeta, optionally stripping WatchHub), and saves via addonCollectionSet.
+      4. Vaults the encrypted Stremio password and records synced addon names.
+    """
+    customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
+
+    # 1. Resolve TorBox API token
+    api_token: str | None = None
+    if customer.encrypted_torbox_api_token:
+        try:
+            api_token = cipher.decrypt(customer.encrypted_torbox_api_token)
+        except TokenDecryptionError as exc:
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+    elif customer.torbox_auth_id:
+        try:
+            detail = await torbox_client.get_vendor_account_by_id(customer.torbox_auth_id)
+            if detail.api_token:
+                api_token = detail.api_token
+                customer.encrypted_torbox_api_token = cipher.encrypt(api_token)
+        except TorBoxAPIError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Customer token not cached and TorBox lookup failed: {exc}",
+            ) from exc
+
+    if not api_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No TorBox api_token available for this customer. Sync or refresh their token first.",
+        )
+
+    # 2. Resolve Stremio credentials
+    stremio_email = (
+        str(payload.stremio_email)
+        if payload.stremio_email
+        else (customer.stremio_email or customer.email)
+    ).strip().lower()
+
+    generated_password: str | None = None
+    stremio_password: str | None = payload.stremio_password
+    if not stremio_password and customer.encrypted_stremio_password:
+        try:
+            stremio_password = cipher.decrypt(customer.encrypted_stremio_password)
+        except TokenDecryptionError as exc:
+            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(exc)) from exc
+
+    if not stremio_password:
+        if payload.auto_register_if_missing:
+            generated_password = generate_tv_friendly_password()
+            stremio_password = generated_password
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Enter a Stremio password or enable 'Auto-create Stremio account if missing'.",
+            )
+
+    # 3. Authenticate or auto-register on api.strem.io
+    account_registered = False
+    try:
+        if generated_password is not None:
+            try:
+                auth_res = await stremio_client.register(stremio_email, stremio_password)
+                account_registered = True
+            except StremioAPIError as reg_exc:
+                if reg_exc.already_exists:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            f"A Stremio account already exists for {stremio_email}. "
+                            "Enter their existing Stremio password to push addons."
+                        ),
+                    ) from reg_exc
+                raise
+        else:
+            try:
+                auth_res = await stremio_client.login(stremio_email, stremio_password)
+            except StremioAPIError as login_exc:
+                if login_exc.invalid_credentials and payload.auto_register_if_missing:
+                    try:
+                        auth_res = await stremio_client.register(stremio_email, stremio_password)
+                        account_registered = True
+                    except StremioAPIError as reg_exc:
+                        if reg_exc.already_exists:
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=(
+                                    f"Stremio account {stremio_email} already exists, and the password did not match."
+                                ),
+                            ) from reg_exc
+                        raise
+                elif login_exc.invalid_credentials:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=str(login_exc),
+                    ) from login_exc
+                else:
+                    raise
+    except StremioAPIError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    customer.stremio_email = stremio_email
+    customer.encrypted_stremio_password = cipher.encrypt(stremio_password)
+
+    if account_registered:
+        await record_audit_log(
+            db,
+            action=AuditAction.STREMIO_ACCOUNT_REGISTERED,
+            actor=admin.email,
+            target_customer_id=customer.id,
+            target_email=customer.email,
+            details={"stremio_email": stremio_email, "source": "sync_addons"},
+        )
+
+    # 4. Generate personalized addon URLs and fetch each live manifest.json
+    new_entries: list[tuple[str, dict]] = []
+    synced_names: list[str] = []
+    seen_template_ids: set[uuid.UUID] = set()
+
+    for tpl_id in payload.template_ids:
+        if tpl_id in seen_template_ids:
+            continue
+        seen_template_ids.add(tpl_id)
+        addon_res = await _generate_or_provision_addon_url(
+            db,
+            customer=customer,
+            api_token=api_token,
+            template_id=tpl_id,
+            force_update=payload.force_update_aiostreams,
+            actor=admin.email,
+            aiostreams_client=aiostreams_client,
+            cipher=cipher,
+            settings=settings,
+        )
+        try:
+            manifest = await stremio_client.fetch_manifest(addon_res.manifest_url)
+        except StremioAPIError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to fetch manifest for '{addon_res.template_name}': {exc}",
+            ) from exc
+        new_entries.append((addon_res.manifest_url, manifest))
+        synced_names.append(str(manifest.get("name") or addon_res.template_name))
+
+    # 5. Fetch existing collection, merge, and push back to Stremio cloud
+    try:
+        existing_addons = await stremio_client.get_addon_collection(auth_res.auth_key)
+        merged_addons = merge_addon_collection(
+            existing_addons,
+            new_entries,
+            remove_watchhub=payload.remove_watchhub,
+        )
+        await stremio_client.set_addon_collection(auth_res.auth_key, merged_addons)
+    except StremioAPIError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed pushing addons to Stremio account: {exc}",
+        ) from exc
+
+    customer.stremio_addons_synced_at = utcnow()
+    customer.stremio_synced_addons = synced_names
+
+    await record_audit_log(
+        db,
+        action=AuditAction.STREMIO_ADDONS_SYNCED,
+        actor=admin.email,
+        target_customer_id=customer.id,
+        target_email=customer.email,
+        details={
+            "stremio_email": stremio_email,
+            "synced_addons": synced_names,
+            "total_addons_on_account": len(merged_addons),
+            "account_registered": account_registered,
+            "remove_watchhub": payload.remove_watchhub,
+        },
+    )
+    await db.commit()
+    await db.refresh(customer)
+
+    eff_status = derive_customer_status(
+        customer.premium_expires_at,
+        expiring_soon_days=settings.expiring_soon_days,
+        current_status=customer.status,
+    )
+    verb = "Created Stremio account and synced" if account_registered else "Synced"
+    return StremioSyncAddonsResponse(
+        customer=serialize_customer(
+            customer,
+            default_price_cents=billing_settings.default_customer_price_cents,
+            grace_period_days=billing_settings.grace_period_days,
+            effective_status=eff_status,
+        ),
+        stremio_email=stremio_email,
+        account_registered=account_registered,
+        generated_stremio_password=generated_password,
+        synced_addons=synced_names,
+        total_addons_on_account=len(merged_addons),
+        detail=f"{verb} {len(synced_names)} addon(s) ({', '.join(synced_names)}) to {stremio_email}.",
+    )
+
+
+@router.post(
+    "/{customer_id}/messages/welcome",
+    response_model=RenderedMessageResponse,
+)
+async def generate_welcome_message(
+    customer_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+    cipher: TokenCipher = Depends(get_token_cipher),
+) -> RenderedMessageResponse:
+    """Render 1-click Welcome Login message containing Stremio email & decrypted password."""
+    customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
+    message_settings = await get_or_create_message_settings(db)
+
+    stremio_pw: str | None = None
+    if customer.encrypted_stremio_password:
+        try:
+            stremio_pw = cipher.decrypt(customer.encrypted_stremio_password)
+        except TokenDecryptionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=str(exc),
+            ) from exc
+        await record_audit_log(
+            db,
+            action=AuditAction.STREMIO_PASSWORD_REVEALED,
+            actor=admin.email,
+            target_customer_id=customer.id,
+            target_email=customer.email,
+            details={"source": "welcome_message"},
+        )
+
+    await db.commit()
+
+    context, missing = build_customer_message_context(
+        customer=customer,
+        message_settings=message_settings,
+        default_price_cents=billing_settings.default_customer_price_cents,
+        currency=billing_settings.currency,
+        stremio_password=stremio_pw,
+    )
+    rendered = render_template_safe(message_settings.welcome_template, context)
+    return RenderedMessageResponse(
+        customer_id=customer.id,
+        message_type="welcome",
+        message=rendered,
+        has_stremio_password=bool(stremio_pw),
+        missing_fields=[m for m in missing if m == "stremio_password"],
+    )
+
+
+@router.post(
+    "/{customer_id}/messages/renewal",
+    response_model=RenderedMessageResponse,
+)
+async def generate_renewal_message(
+    customer_id: uuid.UUID,
+    db: AsyncSession = Depends(get_db),
+    admin: AdminUser = Depends(get_current_admin),
+) -> RenderedMessageResponse:
+    """Render 1-click Renewal Reminder message using customer due date and saved payment handles."""
+    _ = admin
+    customer = await _get_customer_or_404(db, customer_id)
+    billing_settings = await get_or_create_billing_settings(db)
+    message_settings = await get_or_create_message_settings(db)
+    await db.commit()
+
+    context, missing = build_customer_message_context(
+        customer=customer,
+        message_settings=message_settings,
+        default_price_cents=billing_settings.default_customer_price_cents,
+        currency=billing_settings.currency,
+        stremio_password=None,
+    )
+    rendered = render_template_safe(message_settings.renewal_template, context)
+    return RenderedMessageResponse(
+        customer_id=customer.id,
+        message_type="renewal",
+        message=rendered,
+        has_stremio_password=bool(customer.encrypted_stremio_password),
+        missing_fields=[m for m in missing if m != "stremio_password"],
     )
 
 

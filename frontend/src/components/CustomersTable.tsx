@@ -1,12 +1,16 @@
 import { useId } from 'react';
 import {
   Search,
-  Copy,
   Eye,
   DollarSign,
   Trash2,
   UserPlus,
   KeyRound,
+  Tv,
+  Send,
+  BellRing,
+  MessageSquareText,
+  CheckCircle2,
 } from 'lucide-react';
 import type { Customer, CustomerStatus, PaymentStatus } from '../lib/types';
 import {
@@ -29,9 +33,12 @@ interface CustomersTableProps {
   onStatusFilterChange: (value: CustomerStatus | '') => void;
   paymentFilter: PaymentStatus | '';
   onPaymentFilterChange: (value: PaymentStatus | '') => void;
-  copyingCustomerId: string | null;
+  copyingMessageId: string | null;
   onAddCustomer: () => void;
-  onCopyAddonUrl: (customer: Customer) => void;
+  onOpenMessageSettings: () => void;
+  onSyncStremio: (customer: Customer) => void;
+  onCopyWelcomeMessage: (customer: Customer) => void;
+  onCopyRenewalMessage: (customer: Customer) => void;
   onViewDetails: (customer: Customer) => void;
   onRecordPayment: (customer: Customer) => void;
   onRequestRemove: (customer: Customer) => void;
@@ -47,9 +54,12 @@ export function CustomersTable({
   onStatusFilterChange,
   paymentFilter,
   onPaymentFilterChange,
-  copyingCustomerId,
+  copyingMessageId,
   onAddCustomer,
-  onCopyAddonUrl,
+  onOpenMessageSettings,
+  onSyncStremio,
+  onCopyWelcomeMessage,
+  onCopyRenewalMessage,
   onViewDetails,
   onRecordPayment,
   onRequestRemove,
@@ -100,14 +110,25 @@ export function CustomersTable({
           </select>
         </div>
 
-        <button
-          type="button"
-          onClick={onAddCustomer}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-500"
-        >
-          <UserPlus className="h-4 w-4" />
-          <span>Add Customer</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenMessageSettings}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-zinc-700 bg-zinc-900 px-3.5 py-2 text-sm font-medium text-zinc-200 transition hover:bg-zinc-800 hover:text-white"
+          >
+            <MessageSquareText className="h-4 w-4 text-violet-400" />
+            <span>Message Templates</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onAddCustomer}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-violet-500"
+          >
+            <UserPlus className="h-4 w-4" />
+            <span>Add Customer</span>
+          </button>
+        </div>
       </div>
 
       {/* Table */}
@@ -139,7 +160,7 @@ export function CustomersTable({
                 Billing &amp; Renewal
               </th>
               <th scope="col" className="border-b border-zinc-800 px-4 py-3">
-                Stremio Email
+                Stremio Account
               </th>
               <th scope="col" className="border-b border-zinc-800 px-4 py-3 text-right">
                 Actions
@@ -248,25 +269,68 @@ export function CustomersTable({
                         )}
                       </div>
                     </td>
-                    <td data-label="Stremio Email" className="px-4 py-3 text-zinc-400">
-                      <div className="max-w-[180px] truncate">
-                        {customer.stremio_email || <span className="text-zinc-600">—</span>}
+                    <td data-label="Stremio Account" className="px-4 py-3 text-zinc-400">
+                      <div className="max-w-[190px] truncate text-zinc-300">
+                        {customer.stremio_email || customer.email}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {customer.stremio_synced_addons.length > 0 ? (
+                          <span
+                            title={`Synced to Stremio: ${customer.stremio_synced_addons.join(', ')}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300"
+                          >
+                            <CheckCircle2 className="h-3 w-3" />
+                            Synced ({customer.stremio_synced_addons.length})
+                          </span>
+                        ) : customer.has_stremio_password ? (
+                          <span className="rounded-full border border-zinc-700 bg-zinc-800/80 px-2 py-0.5 text-zinc-300">
+                            Login saved
+                          </span>
+                        ) : (
+                          <span className="text-zinc-600">Not set up</span>
+                        )}
                       </div>
                     </td>
                     <td data-label="Actions" className="px-4 py-3">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
                           type="button"
-                          onClick={() => onCopyAddonUrl(customer)}
-                          disabled={isRemoved || copyingCustomerId === customer.id}
-                          title="Generate & copy personalized Stremio Addon URL"
-                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/60 hover:bg-violet-500/15 hover:text-violet-200 disabled:cursor-not-allowed disabled:opacity-40"
+                          onClick={() => onSyncStremio(customer)}
+                          disabled={isRemoved}
+                          title="Push addons directly to their Stremio account"
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-violet-500/60 hover:bg-violet-500/15 hover:text-violet-200 disabled:cursor-not-allowed disabled:opacity-40"
                         >
-                          <Copy className="h-3.5 w-3.5" />
-                          <span className="hidden xl:inline">
-                            {copyingCustomerId === customer.id ? 'Copying…' : 'Addon URL'}
-                          </span>
+                          <Tv className="h-3.5 w-3.5" />
+                          <span className="hidden 2xl:inline">Stremio</span>
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={() => onCopyWelcomeMessage(customer)}
+                          disabled={isRemoved || copyingMessageId === `welcome:${customer.id}`}
+                          title="Copy Welcome Login Message (Email + Password for WhatsApp/iMessage)"
+                          className="rounded-lg border border-violet-500/30 bg-violet-500/10 p-1.5 text-violet-300 transition hover:bg-violet-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                        </button>
+
+                        {!isRemoved && !isComped && (
+                          <button
+                            type="button"
+                            onClick={() => onCopyRenewalMessage(customer)}
+                            disabled={copyingMessageId === `renewal:${customer.id}`}
+                            title="Copy Renewal Reminder message with your payment handle"
+                            className={`rounded-lg border p-1.5 transition disabled:opacity-40 ${
+                              customer.payment_status === 'overdue' || due.overdue
+                                ? 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                                : due.dueSoon
+                                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                                  : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700 hover:bg-zinc-800 hover:text-zinc-200'
+                            }`}
+                          >
+                            <BellRing className="h-3.5 w-3.5" />
+                          </button>
+                        )}
 
                         <button
                           type="button"

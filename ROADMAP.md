@@ -49,20 +49,18 @@ Because TorBox Partner accounts bill for your exact active headcount **7 days be
 
 ---
 
-## Phase 2: 1-Click Onboarding & Customer Messaging *(Next Up)*
+## Phase 2: Managed Stremio & 1-Click Customer Messaging ✅
 
-Eliminate repetitive copy-pasting when setting up new people or chasing renewals.
+White-glove setup where you create/manage each customer's Stremio account and push their addons for them, so they only have to download Stremio and sign in.
 
-- [ ] **1-Click "Copy Setup Pack" (Dual-Addon Welcome Message):**
-  - Generates both links for a customer (**1. Instant Torrentio** + **2. Curated AIOStreams**) in one formatted WhatsApp / iMessage / Discord message with simple Stremio install instructions and their renewal date
-- [ ] **1-Click "Copy Renewal Reminder":**
-  - Pre-filled reminder text for customers due within 7 days or overdue (amount, due date, and your saved Zelle/Venmo/CashApp handle)
-- [ ] **Editable Message Templates Settings:** Customize your Welcome Pack and Renewal Reminder text templates (and payment handles) directly in the UI
-- [ ] **Device & Addon Checklist per Customer:** Track device count/types (Apple TV, Firestick, Google TV, etc.) and which addons are installed on their account for faster troubleshooting
+- [x] **Encrypted Stremio Credentials Vault:** Store Fernet-encrypted Stremio passwords per customer with a TV-remote-friendly password generator and audit-logged reveal/copy
+- [x] **Direct Stremio API Addon Sync (`api.strem.io`):** Auto-register or log into a customer's Stremio account and push their personalized addons (e.g., Torrentio + AIOStreams) straight into their Stremio cloud collection (optionally removing WatchHub, YouTube & Public Domain Movies clutter)
+- [x] **1-Click "Copy Welcome Message" (Login Credentials Only):** Copies a clean WhatsApp / iMessage ready welcome text with Stremio download steps, their Stremio Email + Password, and renewal info (no manifest URLs)
+- [x] **1-Click "Copy Renewal Reminder" & Message Settings:** Pre-filled reminder text for due-soon / overdue customers with editable Welcome & Renewal templates and saved Zelle / Venmo / Cash App / PayPal / Apple Pay handles
 
 ---
 
-## Phase 3: Organization, Power Table & TorBox Usage Stats
+## Phase 3: Organization, Power Table & TorBox Usage Stats *(Next Up)*
 
 Keep the dashboard effortless to scan once you manage 15–100+ seats.
 
