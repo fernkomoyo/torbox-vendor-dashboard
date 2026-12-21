@@ -1,0 +1,112 @@
+-- =============================================================================
+-- TorBox Vendor & Stremio Management Dashboard - Supabase / PostgreSQL Schema
+-- Run this directly in the Supabase SQL Editor or via psql.
+-- =============================================================================
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+
+-- 1. Cached TorBox vendor snapshot
+CREATE TABLE IF NOT EXISTS public.vendor_snapshot (
+    id SERIAL PRIMARY KEY,
+    vendor_id VARCHAR(128),
+    vendor_email VARCHAR(255),
+    vendor_status VARCHAR(64) NOT NULL DEFAULT 'unknown',
+    plan_name VARCHAR(128) NOT NULL DEFAULT 'Unknown',
+    users_allowed INTEGER NOT NULL DEFAULT 0,
+    current_users INTEGER NOT NULL DEFAULT 0,
+    can_register_new BOOLEAN NOT NULL DEFAULT FALSE,
+    can_generate_vouchers BOOLEAN NOT NULL DEFAULT FALSE,
+    paid_until TIMESTAMPTZ,
+    raw_metadata JSONB,
+    last_synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 2. Managed customer & Stremio accounts
+CREATE TABLE IF NOT EXISTS public.customers (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    full_name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NOT NULL UNIQUE,
+    torbox_auth_id VARCHAR(255) UNIQUE,
+    encrypted_torbox_api_token TEXT,
+    stremio_email VARCHAR(255),
+    stremio_notes TEXT,
+    plan_name VARCHAR(128) NOT NULL DEFAULT 'Vendor Pool',
+    status VARCHAR(32) NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'expiring_soon', 'expired', 'removed')),
+    premium_expires_at TIMESTAMPTZ,
+    payment_status VARCHAR(32) NOT NULL DEFAULT 'pending'
+        CHECK (payment_status IN ('paid', 'pending', 'overdue', 'comped')),
+    notes TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_customers_status ON public.customers (status);
+CREATE INDEX IF NOT EXISTS ix_customers_payment_status ON public.customers (payment_status);
+CREATE INDEX IF NOT EXISTS ix_customers_premium_expires_at ON public.customers (premium_expires_at);
+
+-- 3. Configurable Stremio addon manifest URL templates
+CREATE TABLE IF NOT EXISTS public.addon_templates (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(160) NOT NULL UNIQUE,
+    description TEXT,
+    url_template TEXT NOT NULL CHECK (position('{api_token}' in url_template) > 0),
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4. Security & operations audit log
+CREATE TABLE IF NOT EXISTS public.audit_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    action VARCHAR(64) NOT NULL
+        CHECK (action IN (
+            'USER_REGISTERED',
+            'USER_REMOVED',
+            'TOKEN_FETCHED',
+            'ADDON_URL_GENERATED',
+            'SYNC_COMPLETED',
+            'CUSTOMER_UPDATED',
+            'TEMPLATE_UPDATED'
+        )),
+    actor VARCHAR(255) NOT NULL,
+    target_customer_id UUID REFERENCES public.customers(id) ON DELETE SET NULL,
+    target_email VARCHAR(255),
+    details JSONB,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS ix_audit_logs_action ON public.audit_logs (action);
+CREATE INDEX IF NOT EXISTS ix_audit_logs_created_at ON public.audit_logs (created_at DESC);
+
+-- Auto-update updated_at trigger
+CREATE OR REPLACE FUNCTION public.set_updated_at()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_vendor_snapshot_updated_at ON public.vendor_snapshot;
+CREATE TRIGGER trg_vendor_snapshot_updated_at
+    BEFORE UPDATE ON public.vendor_snapshot
+    FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_customers_updated_at ON public.customers;
+CREATE TRIGGER trg_customers_updated_at
+    BEFORE UPDATE ON public.customers
+    FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_addon_templates_updated_at ON public.addon_templates;
+CREATE TRIGGER trg_addon_templates_updated_at
+    BEFORE UPDATE ON public.addon_templates
+    FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
+
+-- Enable RLS on Supabase tables (backend connects via Postgres/service role; blocks direct anon access)
+ALTER TABLE public.vendor_snapshot ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.addon_templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.audit_logs ENABLE ROW LEVEL SECURITY;

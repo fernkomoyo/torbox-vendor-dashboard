@@ -1,0 +1,119 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --scrollbar-track: #09090b;
+  --scrollbar-thumb: #3f3f46;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  accent-color: #8b5cf6;
+}
+
+@supports not (scrollbar-color: auto) {
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  *::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  *::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 6px;
+  }
+}
+
+/* Native modal dialog top-layer & scroll-chaining rules */
+dialog.app-modal {
+  margin: auto;
+  padding: 0;
+  border: 1px solid rgb(39 39 42 / 0.9);
+  border-radius: 1rem;
+  background-color: #111114;
+  color: #f4f4f5;
+  width: min(94vw, 38rem);
+  max-height: 90dvh;
+  overflow: auto;
+  box-shadow: 0 25px 60px -15px rgb(0 0 0 / 0.75);
+}
+
+dialog.app-modal--wide {
+  width: min(94vw, 48rem);
+}
+
+dialog.app-modal:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.app-modal::backdrop {
+  background: rgb(0 0 0 / 0.72);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* Responsive data table container with sticky headers and narrow card stacking */
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+
+.responsive-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.responsive-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+}
+
+@container (width < 760px) {
+  .responsive-table,
+  .responsive-table thead,
+  .responsive-table tbody,
+  .responsive-table tr,
+  .responsive-table th,
+  .responsive-table td {
+    display: block;
+  }
+
+  .responsive-table thead {
+    display: none;
+  }
+
+  .responsive-table tbody tr {
+    margin-block-end: 0.85rem;
+    border: 1px solid rgb(39 39 42);
+    border-radius: 0.75rem;
+    background: rgb(24 24 27 / 0.65);
+    padding: 0.5rem 0.75rem;
+  }
+
+  .responsive-table tbody th,
+  .responsive-table tbody td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.45rem 0.25rem;
+    border-bottom: 1px solid rgb(39 39 42 / 0.6);
+    text-align: right;
+  }
+
+  .responsive-table tbody tr > :last-child {
+    border-bottom: none;
+  }
+
+  .responsive-table tbody th::before,
+  .responsive-table tbody td::before {
+    content: attr(data-label);
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: #a1a1aa;
+    text-align: left;
+    flex-shrink: 0;
+  }
+}
